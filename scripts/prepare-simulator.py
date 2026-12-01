@@ -219,14 +219,23 @@ def start_autofill_write(udid: str) -> threading.Thread:
     return thread
 
 
-def verify_autofill(udid: str) -> None:
-    value = capture(
+def read_autofill(udid: str) -> str:
+    result = subprocess.run(
         [
             "xcrun", "simctl", "spawn", udid,
             "defaults", "read", "com.apple.WebUI", "AutoFillPasswords",
         ],
+        text=True,
+        capture_output=True,
         timeout=180,
-    ).strip()
+    )
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def verify_autofill(udid: str) -> None:
+    value = read_autofill(udid)
     if value == "0":
         return
 
@@ -239,13 +248,7 @@ def verify_autofill(udid: str) -> None:
         ],
         timeout=180,
     )
-    value = capture(
-        [
-            "xcrun", "simctl", "spawn", udid,
-            "defaults", "read", "com.apple.WebUI", "AutoFillPasswords",
-        ],
-        timeout=180,
-    ).strip()
+    value = read_autofill(udid)
     if value != "0":
         raise SystemExit(f"error: AutoFillPasswords is {value!r}, expected '0'")
 
