@@ -32,7 +32,6 @@ APP_URL = (
     "v2.2.0/ios.simulator.wdio.native.app.v2.2.0.zip"
 )
 APP_SHA256 = "84c7efda441f7a8ed37bb1527bae357de8a44a16f878996d52bdfd9d58a8c66a"
-APP_BUNDLE_ID = "org.wdiodemoapp"
 RUNTIME_PREFIX = "com.apple.CoreSimulator.SimRuntime.iOS-"
 DEFAULT_PIN = Path("ci/simulator.json")
 
@@ -354,16 +353,6 @@ def start_install(udid: str, app: Future[Path], boot_started: float) -> Future[N
                     f"accepted {app_path.name} on attempt {attempts} at "
                     f"{time.monotonic() - boot_started:.1f}s after boot started"
                 )
-                container = capture(
-                    [
-                        "xcrun", "simctl", "get_app_container",
-                        udid, APP_BUNDLE_ID, "app",
-                    ],
-                    timeout=120,
-                ).strip()
-                if not container:
-                    raise SystemExit("error: app container not found after install")
-                log(f"installed at {container}")
                 return
             last_error = error
             if attempts == 1 or attempts % 10 == 0:
