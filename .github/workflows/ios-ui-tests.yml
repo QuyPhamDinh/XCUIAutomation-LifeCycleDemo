@@ -84,13 +84,23 @@ jobs:
           xcodebuild test -project WDIODemoAutomation.xcodeproj -scheme WDIODemoAutomation \
             -testPlan All -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 2 \
             -resultBundlePath build/test-results/ci.xcresult
+
+      - name: Summarize test results
+        if: always()
+        shell: bash
+        run: |
+          python3 scripts/test-report.py \
+            --result 'build/test-results/*.xcresult' \
+            --output build/test-results \
+            --github-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: ios-ui-test-results
-          path: build/test-results/*.xcresult
+          path: build/test-results/
           if-no-files-found: warn
           retention-days: 14

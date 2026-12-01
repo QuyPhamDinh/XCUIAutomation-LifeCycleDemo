@@ -143,10 +143,22 @@ make smoke     DESTINATION='platform=iOS Simulator,id=<SIMULATOR_UDID>'
 ```
 
 Useful Makefile overrides: `RESULT_DIR`, `RESULT_PATH`, `PLAN`, `PARALLEL`,
-`WORKERS`.
+`WORKERS`, `RETRY`. Set `RETRY=YES` to retry failing tests once
+(`-retry-tests-on-failure -test-iterations 2`) when investigating flakes.
 
 Each run writes a uniquely named `.xcresult` under `build/test-results`,
 including on failure. Open it in Xcode or inspect it with `xcrun xcresulttool`.
+
+Summarize one or more bundles for per-test durations and flake rate:
+
+```bash
+python3 scripts/test-report.py \
+  --result 'build/test-results/*.xcresult' \
+  --output build/test-results
+```
+
+The report is printed, and `report.md`/`report.json` are written to
+`--output`. Flake detection needs retries, so pair it with `RETRY=YES`.
 
 Parallel testing defaults to `NO`. `All.xctestplan` is marked parallelizable,
 but the current suite shares one installed app and App Switcher state, so only
@@ -177,10 +189,16 @@ Credential values are demo-only. Do not add production secrets.
 
 Paced typing (`typeTextWithPacing`) types one character at a time and polls the
 field value until the expected prefix appears. The budget is 15 s per character
-(`timeoutPerCharacter`), polled every 0.1 s. This replaces an earlier 2 s
-predicate expectation that could expire on slow CI simulators before the first
-value read, producing false failures with messages like
+(`timeoutPerCharacter`), polled every 0.25 s; the first read is immediate, so
+text that already matches never waits. This replaces an earlier 2 s predicate
+expectation that could expire on slow CI simulators before the first value read,
+producing false failures with messages like
 `After typing [D], expected [D], got [D]`.
+
+All custom polling goes through `Wait.until` (`Support/Wait.swift`), including
+`waitForHittable`, `waitForValue`, the app lifecycle checks, and typed-prefix
+verification. Presence checks use XCTest's `waitForExistence`/
+`waitForNonExistence`.
 
 ## Conventions
 
@@ -193,8 +211,8 @@ value read, producing false failures with messages like
   `Screens/Components`.
 - Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
   `XCTAssertEqual` plus a message.
-- Avoid `sleep`; use `waitForExistence`, `waitForHittable`, or
-  `typeTextWithPacing`.
+- Avoid `sleep`; use `waitForExistence`, `waitForHittable`, `waitForValue`, or
+  `typeTextWithPacing`. Value/state waits are built on `Wait.until`.
 - Tests relaunch the app in `setUpWithError` and terminate it in
   `tearDownWithError`. `continueAfterFailure = false`, so the first failure
   stops the test and captures a screenshot + hierarchy attachment.
@@ -320,6 +338,9 @@ Checklist for a new test:
   accessibility label, so re-validate it on new iOS versions and device sizes.
 - CI disables simulator password AutoFill (`com.apple.WebUI AutoFillPasswords`)
   before the run; do the same locally if signup tests show the AutoFill sheet.
+- `setSwitch` waits for the switch value (`waitForValue("1"/"0")`) instead of
+  reading it right after the tap, and `LifecycleActions.resume()` waits for
+  `app.state == .runningForeground`.
 - Tests depend on the app resetting in-memory state when relaunched; the cold
   relaunch test asserts that behavior.
 
@@ -333,9 +354,16 @@ dispatch. It:
 2. downloads, checksum-verifies, and installs WDIO v2.2.0,
 3. disables password AutoFill,
 4. runs the `All` plan serially with
-   `-parallel-testing-enabled NO`,
-5. uploads `build/test-results/*.xcresult` as `ios-ui-test-results` (14 days,
-   also on failure).
+   `-parallel-testing-enabled NO`, retrying each failing test once
+   (`-retry-tests-on-failure -test-iterations 2`),
+5. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
+   durations and the flake rate to the workflow summary, and saves
+   `report.md`/`report.json` next to the result bundle,
+6. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
+   failure).
+
+The report marks a test as flaky when an attempt failed but a later attempt
+passed, so the flake rate reflects real retries rather than prose notes.
 
 Runner images and simulator versions change; if selectors or the App Switcher
 break after a runner update, check the installed app version and iOS runtime
