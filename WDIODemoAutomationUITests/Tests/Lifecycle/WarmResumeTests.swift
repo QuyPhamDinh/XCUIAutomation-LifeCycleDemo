@@ -13,7 +13,7 @@ final class WarmResumeTests: DemoUITestCase {
         XCTAssertTrue(forms.fillDraft(draft), "Could not prepare form draft")
 
         XCTAssertTrue(lifecycle.sendToBackground(), "App did not enter background")
-        lifecycle.resume()
+        XCTAssertTrue(lifecycle.resume(), "App did not return to the foreground")
 
         XCTAssertTrue(forms.screen.waitForExistence(timeout: DemoConfiguration.timeout))
         XCTAssertEqual(forms.inputValue, "Draft before switching")

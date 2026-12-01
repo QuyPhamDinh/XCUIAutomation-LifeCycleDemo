@@ -13,7 +13,7 @@ extension XCUIElement {
     func typeTextWithPacing(
         _ text: String,
         timeoutPerCharacter: TimeInterval = DemoConfiguration.timeout,
-        pollInterval: TimeInterval = 0.1,
+        pollInterval: TimeInterval = 0.25,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
@@ -24,19 +24,17 @@ extension XCUIElement {
             expected.append(character)
             typeText(String(character))
 
-            let deadline = Date().addingTimeInterval(timeoutPerCharacter)
-            var actual = value as? String
-            while actual != expected {
-                guard Date() < deadline else {
-                    XCTFail(
-                        "After typing [\(character)], expected [\(expected)], got [\(actual ?? "<nil>")]",
-                        file: file,
-                        line: line
-                    )
-                    return false
-                }
-                RunLoop.current.run(until: Date().addingTimeInterval(pollInterval))
-                actual = value as? String
+            let matched = Wait.until(timeout: timeoutPerCharacter, pollInterval: pollInterval) {
+                (self.value as? String) == expected
+            }
+            guard matched else {
+                let actual = value as? String ?? "<nil>"
+                XCTFail(
+                    "After typing [\(character)], expected [\(expected)], got [\(actual)]",
+                    file: file,
+                    line: line
+                )
+                return false
             }
         }
         return true

@@ -5,20 +5,7 @@ import XCUIAutomation
 extension XCUIElement {
     /// Waits until the element exists and is hittable within `timeout`.
     func waitForHittable(timeout: TimeInterval = DemoConfiguration.timeout) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        guard waitForExistence(timeout: timeout) else { return false }
-        if isHittable { return true }
-
-        let remaining = deadline.timeIntervalSinceNow
-        guard remaining > 0 else { return false }
-
-        let hittable = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                self.exists && self.isHittable
-            },
-            object: nil
-        )
-        return XCTWaiter.wait(for: [hittable], timeout: remaining) == .completed
+        Wait.until(timeout: timeout) { self.exists && self.isHittable }
     }
 
     @discardableResult

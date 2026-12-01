@@ -55,6 +55,10 @@ struct FormsScreen {
         if isOn != on {
             toggle.tap()
         }
-        return isOn == on
+        guard toggle.waitForValue(on ? "1" : "0", timeout: DemoConfiguration.timeout) else {
+            XCTFail("Switch did not turn \(on ? "on" : "off")", file: file, line: line)
+            return false
+        }
+        return true
     }
 }
