@@ -24,8 +24,9 @@ the target simulator before the suite runs.
 ## Requirements
 
 - macOS with Xcode 27.x (CI uses Xcode 27.1 on the `xcode-27` runner).
-- An iOS simulator, iOS 18.2 or later. CI picks the newest available iPhone
-  runtime; at the time of writing that is iOS 27.2.
+- An iOS simulator, iOS 18.2 or later. CI uses the pinned device and runtime in
+  `ci/simulator.json`; at the time of writing that is an iPhone 18 Pro Max on
+  iOS 27.2.
 - The WDIO demo app **v2.2.0** simulator build, installed on every simulator
   used for testing. The app is not committed to this repository.
 
@@ -77,6 +78,9 @@ WDIODemoAutomationUITests/
                                   LifecycleActions, XCUIElement extensions
 LifeCycleDemo/                    placeholder host app (not under test)
 All.xctestplan / Smoke.xctestplan / Lifecycle.xctestplan
+ci/simulator.json                 pinned CI device + runtime
+scripts/prepare-simulator.py      resolve pin, boot, AutoFill, install app
+scripts/test-report.py            xcresult summary + budget warnings
 Makefile                          local runner
 .github/workflows/ios-ui-tests.yml
 ```
@@ -355,28 +359,48 @@ Checklist for a new test:
 
 ## GitHub Actions
 
-`.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, and manual
-dispatch. It:
+`.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, manual
+dispatch, and a weekly schedule (the runtime canary). It:
 
-1. selects the newest available iPhone simulator runtime on the `xcode-27`
-   runner and boots it,
-2. downloads, checksum-verifies, and installs WDIO v2.2.0,
-3. disables password AutoFill,
-4. builds the test bundle once with `build-for-testing`,
-5. runs the `All` plan from that bundle with `test-without-building`,
-   serially (`-parallel-testing-enabled NO`), retrying each failing test once
-   (`-retry-tests-on-failure -test-iterations 2`),
-6. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
+1. resolves the pinned simulator from `ci/simulator.json`, boots it, and in the
+   same `Prepare simulator` step downloads, checksum-verifies, and installs
+   WDIO v2.2.0. The app download and the password-AutoFill write both run while
+   the simulator finishes booting, then the step verifies AutoFill and the
+   install before continuing,
+2. computes a cache key from the Xcode version and build inputs, then restores
+   `build/DerivedData` from the Actions cache,
+3. builds the test bundle with `build-for-testing` only on a cache miss,
+4. runs the `All` plan from the cached `.xctestrun` with
+   `test-without-building`, serially (`-parallel-testing-enabled NO`), retrying
+   each failing test once (`-retry-tests-on-failure -test-iterations 2`),
+5. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
    durations, the flake rate, CI step timings, and over-budget warnings to the
    workflow summary, and saves `report.md`/`report.json` next to the result
    bundle,
-7. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
-   failure).
+6. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
+   failure),
+7. shuts the simulator down and removes temporary download/build directories.
 
 Build and run are separate steps so their timings are visible. Each measured
 step writes a `<start> <end>` epoch pair to `build/test-results/steps/*.timing`;
 `test-report.py --steps` turns those into the step table, giving every run a
-comparable baseline in `report.json`.
+comparable baseline in `report.json`. A cache hit skips the build step, so its
+timing is absent from that run's table.
+
+### Simulator pin
+
+CI does not discover the newest runtime on every run. `ci/simulator.json`
+pins the device and runtime, and `scripts/prepare-simulator.py` resolves it to
+a UDID. If the runner image no longer contains the pin, the step fails with
+the available device/runtime list instead of silently changing coverage.
+
+The workflow also runs on a weekly schedule (and can be dispatched manually
+with `latest_runtime: true`). That canary ignores the pin, prepares the newest
+installed iOS runtime, and runs the full `All` plan. To bump the pin:
+
+1. trigger the canary and confirm it passes,
+2. update `ci/simulator.json`,
+3. open a PR so the runtime change is reviewed with the test result.
 
 The report marks a test as flaky when an attempt failed but a later attempt
 passed, so the flake rate reflects real retries rather than prose notes.
