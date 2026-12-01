@@ -57,7 +57,7 @@ jobs:
             SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --metadata build/simulator.json)
           fi
           echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
-          echo "runtime=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtime_id"])' build/simulator.json)" >> "$GITHUB_OUTPUT"
+          echo "runtime=$(jq -r .runtime_id build/simulator.json)" >> "$GITHUB_OUTPUT"
 
       - name: Compute build cache key
         id: build-cache
@@ -67,8 +67,15 @@ jobs:
           xcode_version=$(xcodebuild -version | tr '\n' '-' | tr -cd 'A-Za-z0-9._-')
           simulator_runtime=$(printf '%s' "${{ steps.simulator.outputs.runtime }}" | tr -cd 'A-Za-z0-9._-')
           prefix="derived-data-${xcode_version}-${simulator_runtime}-"
-          sources_hash="${{ hashFiles('WDIODemoAutomation.xcodeproj/**', 'LifeCycleDemo/**', 'WDIODemoAutomationUITests/**', '*.xctestplan', '**/Package.resolved') }}"
-          if [ -z "$sources_hash" ]; then sources_hash="no-sources"; fi
+          # Hash tracked blobs rather than walking the workspace: hashFiles has
+          # taken a minute on a stalled runner, and build output must not leak
+          # into the key.
+          sources_hash=$(git ls-tree -r HEAD -- \
+            WDIODemoAutomation.xcodeproj \
+            LifeCycleDemo \
+            WDIODemoAutomationUITests \
+            '*.xctestplan' \
+            '**/Package.resolved' | shasum -a 256 | cut -d' ' -f1)
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=${prefix}${sources_hash}" >> "$GITHUB_OUTPUT"
 

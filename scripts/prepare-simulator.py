@@ -331,12 +331,13 @@ def try_install(udid: str, app_path: Path) -> str | None:
 
 
 def start_install(udid: str, app: Future[Path], boot_started: float) -> Future[None]:
-    """Install the app as soon as the device accepts it.
+    """Install the app while the simulator is still booting.
 
-    ``simctl boot`` returns before SpringBoard is ready, but installing only
-    needs the device in the ``Booted`` state and installd running, which
-    happens much earlier. Retrying in parallel with ``bootstatus`` hides the
-    install (over two minutes on a loaded runner) behind the boot.
+    ``simctl install`` blocks until the device accepts the request instead of
+    failing fast, and it only needs the device in the ``Booted`` state rather
+    than a fully finished boot. Running it in parallel with ``bootstatus``
+    therefore hides most of the install (over two minutes on a loaded runner)
+    behind the boot.
     """
     future: Future[None] = Future()
 
