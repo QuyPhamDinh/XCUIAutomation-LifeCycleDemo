@@ -365,10 +365,11 @@ dispatch, and a weekly schedule (the runtime canary). It:
 1. records runner CPU, disk, and Xcode version to `build/test-results/runner.txt`
    so slow-runner variance is visible in the artifact,
 2. resolves the pinned simulator from `ci/simulator.json` and, in the same
-   `Prepare simulator` step, disables password AutoFill, downloads,
-   checksum-verifies, and extracts WDIO v2.2.0 while the simulator boots, then
-   installs the app. AutoFill is written to the simulator's preference file
-   before boot, so the first cold `simctl spawn` is not on the critical path,
+   `Prepare simulator` step, disables password AutoFill, then downloads,
+   checksum-verifies, extracts, and installs WDIO v2.2.0 while the simulator
+   boots. AutoFill is written to the simulator's preference file before boot,
+   and the install retries until the device accepts it, so neither the first
+   cold `simctl spawn` nor the install sits on the critical path,
 3. computes a cache key from the Xcode version and build inputs, then restores
    `build/DerivedData` from the Actions cache,
 4. builds the test bundle with `build-for-testing` only on a cache miss,

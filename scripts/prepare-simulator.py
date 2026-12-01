@@ -318,16 +318,67 @@ def start_app_prep(workdir: Path) -> Future[Path]:
     return future
 
 
-def install_app(udid: str, app_path: Path) -> None:
-    log(f"installing {app_path.name}")
-    run(["xcrun", "simctl", "install", udid, str(app_path)], timeout=300)
-    container = capture(
-        ["xcrun", "simctl", "get_app_container", udid, APP_BUNDLE_ID, "app"],
-        timeout=120,
-    ).strip()
-    if not container:
-        raise SystemExit("error: app container not found after install")
-    log(f"installed at {container}")
+def try_install(udid: str, app_path: Path) -> str | None:
+    result = subprocess.run(
+        ["xcrun", "simctl", "install", udid, str(app_path)],
+        text=True,
+        capture_output=True,
+        timeout=600,
+    )
+    if result.returncode == 0:
+        return None
+    message = (result.stderr or result.stdout).strip()
+    return message.splitlines()[-1] if message else f"exit {result.returncode}"
+
+
+def start_install(udid: str, app: Future[Path], boot_started: float) -> Future[None]:
+    """Install the app as soon as the device accepts it.
+
+    ``simctl boot`` returns before SpringBoard is ready, but installing only
+    needs the device in the ``Booted`` state and installd running, which
+    happens much earlier. Retrying in parallel with ``bootstatus`` hides the
+    install (over two minutes on a loaded runner) behind the boot.
+    """
+    future: Future[None] = Future()
+
+    def worker() -> None:
+        app_path = app.result()
+        deadline = time.monotonic() + 600
+        attempts = 0
+        last_error = "timed out"
+        while time.monotonic() < deadline:
+            attempts += 1
+            error = try_install(udid, app_path)
+            if error is None:
+                log(
+                    f"accepted {app_path.name} on attempt {attempts} at "
+                    f"{time.monotonic() - boot_started:.1f}s after boot started"
+                )
+                container = capture(
+                    [
+                        "xcrun", "simctl", "get_app_container",
+                        udid, APP_BUNDLE_ID, "app",
+                    ],
+                    timeout=120,
+                ).strip()
+                if not container:
+                    raise SystemExit("error: app container not found after install")
+                log(f"installed at {container}")
+                return
+            last_error = error
+            if attempts == 1 or attempts % 10 == 0:
+                log(f"install attempt {attempts} not ready yet: {error}")
+            time.sleep(2)
+        raise SystemExit(f"error: app install did not succeed: {last_error}")
+
+    def runner() -> None:
+        try:
+            future.set_result(worker())
+        except BaseException as error:  # re-raised by future.result()
+            future.set_exception(error)
+
+    threading.Thread(target=runner, name="app-install", daemon=True).start()
+    return future
 
 
 def main() -> int:
@@ -382,6 +433,7 @@ def main() -> int:
 
         boot_started = time.monotonic()
         ensure_booted(device, booted_before)
+        install = start_install(device.udid, app, boot_started)
         log("waiting for boot status")
         run(["xcrun", "simctl", "bootstatus", device.udid, "-b"], timeout=600)
         log(f"boot finished in {time.monotonic() - boot_started:.1f}s")
@@ -396,12 +448,11 @@ def main() -> int:
                 configure_autofill_live(device.udid)
         log(f"AutoFill verified in {time.monotonic() - autofill_started:.1f}s")
 
-        app_path = app.result()
+        install.result()
         log(
-            "app prepared in "
-            f"{time.monotonic() - started:.1f}s (overlapped with boot)"
+            "app install confirmed in "
+            f"{time.monotonic() - boot_started:.1f}s (overlapped with boot)"
         )
-        install_app(device.udid, app_path)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
