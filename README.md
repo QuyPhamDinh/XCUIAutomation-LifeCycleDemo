@@ -1,51 +1,160 @@
 # WDIO demo app iOS UI automation
 
-This project runs XCTest and XCUIAutomation against the separately installed WDIO demo app (`org.wdiodemoapp`). The `LifeCycleDemo` app is a placeholder host, not the app under test.
+XCTest/XCUIAutomation suite for the separately distributed WDIO native demo app
+(`org.wdiodemoapp`, pinned to v2.2.0). The `LifeCycleDemo` app in this repository is
+only a placeholder host so the `WDIODemoAutomation` scheme has something to build.
+It is not the app under test.
+
+Current coverage: login, signup, cold relaunch, warm resume after Home, and warm
+resume through the iOS App Switcher.
+
+## Architecture
+
+| Layer | Location | Responsibility |
+|---|---|---|
+| Tests | `WDIODemoAutomationUITests/Tests` | User journeys and outcome assertions |
+| Screens | `.../Screens` | Screen state, actions, identifiers (`FormsScreen`, `LoginScreen`) |
+| Components | `.../Screens/Components` | Reusable fragments (`TabBar`, `AlertComponent`) |
+| Support | `.../Support` | Configuration, base test case, lifecycle actions, wait/typing helpers |
+
+Tests never query raw elements directly; they go through a screen or component.
+The app under test is launched by bundle identifier, so it must be installed on
+the target simulator before the suite runs.
+
+## Requirements
+
+- macOS with Xcode 27.x (CI uses Xcode 27.1 on the `xcode-27` runner).
+- An iOS simulator, iOS 18.2 or later. CI picks the newest available iPhone
+  runtime; at the time of writing that is iOS 27.2.
+- The WDIO demo app **v2.2.0** simulator build, installed on every simulator
+  used for testing. The app is not committed to this repository.
 
 ## Setup
 
-1. Open `WDIODemoAutomation.xcodeproj` in Xcode and choose an available iOS simulator (iOS 18.2 or later).
-2. Download the iOS simulator ZIP from [WDIO native demo app releases](https://github.com/webdriverio/native-demo-app/releases). Under a release's **Assets**, choose the file named `ios.simulator.wdio.native.app.*.zip` (not the Android APK or source code). The app is not included in this repository. Release versions can change the UI or selectors used by these tests.
-3. Extract the downloaded ZIP and locate the `.app` bundle. Replace the ZIP path with the file you downloaded:
+1. Open `WDIODemoAutomation.xcodeproj` and select the `WDIODemoAutomation` scheme.
+2. Download the pinned simulator build:
+
+   ```bash
+   curl -fL --retry 3 -o wdio.zip \
+     https://github.com/webdriverio/native-demo-app/releases/download/v2.2.0/ios.simulator.wdio.native.app.v2.2.0.zip
+   echo '84c7efda441f7a8ed37bb1527bae357de8a44a16f878996d52bdfd9d58a8c66a  wdio.zip' \
+     | shasum -a 256 -c -
+   ```
+
+   If you intentionally test a newer app release, update this README, the CI
+   workflow, and any affected accessibility identifiers together. Release
+   versions can change the UI and selectors.
+3. Extract the app bundle:
 
    ```bash
    mkdir -p ~/Downloads/wdio-simulator
-   ditto -x -k ~/Downloads/ios.simulator.wdio.native.app.v2.2.0.zip ~/Downloads/wdio-simulator
+   ditto -x -k wdio.zip ~/Downloads/wdio-simulator
    find ~/Downloads/wdio-simulator -type d -name '*.app' -print
    ```
 
-4. Choose a simulator ID from the first command, then boot it and install the extracted app using the path printed above:
+4. Boot a simulator, install the extracted app, and verify the bundle ID:
 
    ```bash
    xcrun simctl list devices available
-   xcrun simctl boot '<SIMULATOR_UDID>'
+   xcrun simctl boot '<SIMULATOR_UDID>'          # skip if already booted
    xcrun simctl bootstatus '<SIMULATOR_UDID>' -b
    xcrun simctl install '<SIMULATOR_UDID>' '/path/to/extracted/app.app'
    xcrun simctl get_app_container '<SIMULATOR_UDID>' org.wdiodemoapp app
    ```
 
-   Skip the boot command if the simulator is already running. The last command verifies that the expected bundle ID is installed. Install the app on every simulator used for testing.
+   Install the app on every simulator or simulator clone you test on.
+
+## Project layout
+
+```
+WDIODemoAutomation.xcodeproj/     scheme + shared test plans
+WDIODemoAutomationUITests/
+  Tests/Authentication/           LoginTests, SignupTests
+  Tests/Lifecycle/                ColdRelaunchTests, WarmResumeTests
+  Screens/                        FormsScreen, LoginScreen
+  Screens/Components/             TabBar, AlertComponent
+  Support/                        DemoConfiguration, DemoUITestCase,
+                                  LifecycleActions, XCUIElement extensions
+LifeCycleDemo/                    placeholder host app (not under test)
+All.xctestplan / Smoke.xctestplan / Lifecycle.xctestplan
+Makefile                          local runner
+.github/workflows/ios-ui-tests.yml
+```
+
+## Test suite
+
+| Plan | Suite | Test | What it proves |
+|---|---|---|---|
+| All, Smoke | Authentication | `LoginTests.testSuccessfulLogin` | Demo credentials sign in, a `Success` alert appears, and it can be dismissed |
+| All, Smoke | Authentication | `SignupTests.testSuccessfulSignup` | Signup with matching passwords succeeds and the `Signed Up` alert can be dismissed |
+| All, Lifecycle | Lifecycle | `ColdRelaunchTests.testFormsStateClearsAfterTermination` | Terminating and relaunching the app clears the form draft and resets the switch |
+| All, Lifecycle | Lifecycle | `WarmResumeTests.testFormsStateSurvivesHomeAndResume` | A form draft and switch state survive Home then reactivate |
+| All, Lifecycle | Lifecycle | `WarmResumeTests.testFormsStateSurvivesAppSwitcher` | A form draft and switch state survive leaving through the App Switcher and returning |
+
+### Authentication tests
+
+`LoginTests.testSuccessfulLogin` opens the Login tab, selects the login form,
+types `DemoConfiguration.email` / `DemoConfiguration.password`, submits, asserts
+the alert title contains `Success`, then dismisses the alert and waits for it to
+disappear.
+
+`SignupTests.testSuccessfulSignup` opens the Login tab, switches to the signup
+form, fills email, password, and confirmation, submits, asserts the alert title
+contains `Signed Up`, and dismisses it.
+
+### Lifecycle tests
+
+The lifecycle tests share the Forms screen setup (`FormsScreen.fillDraft`) but
+assert opposite outcomes:
+
+| Scenario | Action | Expected result |
+|---|---|---|
+| Cold relaunch | `app.terminate()` then `app.launch()` | Draft is empty and the switch is off (state was in memory only) |
+| Warm resume via Home | `XCUIDevice.press(.home)`, then `app.activate()` | Draft and switch `on` are preserved |
+| Warm resume via App Switcher | Bottom-edge swipe up and hold, tap the `WDIO` app card | Draft and switch `on` are preserved |
+
+The warm-resume tests type their draft through `typeTextWithPacing`, which
+verifies each accumulated prefix, so a slow simulator cannot silently drop
+characters. The cold relaunch test uses the faster whole-string `enter(_:)`
+because it does not need to verify intermediate state.
 
 ## Test plans and runner
 
-Select the `WDIODemoAutomation` scheme and the All, Smoke, or Lifecycle test plan in Xcode. All contains the UI suite, Smoke contains login and signup, and Lifecycle contains cold relaunch and warm resume tests.
+| Plan | Contents |
+|---|---|
+| `All` | Every test in `WDIODemoAutomationUITests` |
+| `Smoke` | `LoginTests`, `SignupTests` |
+| `Lifecycle` | `ColdRelaunchTests`, `WarmResumeTests` |
 
-From the repository root, run:
+From the repository root:
 
 ```bash
-make test       # All
-make smoke      # Login and signup
-make lifecycle  # Lifecycle scenarios
+make test        # All
+make smoke       # Login + signup
+make lifecycle   # Cold relaunch + warm resume
 ```
 
-The default destination is iPhone 16 Pro on iOS 18.2. Override it with an installed simulator's name and OS version or its UDID:
+The default destination is `iPhone 16 Pro` on iOS 18.2. Override it with an
+installed simulator name/OS or a UDID:
 
 ```bash
 make lifecycle DESTINATION='platform=iOS Simulator,name=iPhone 16 Pro,OS=18.2'
-make smoke DESTINATION='platform=iOS Simulator,id=<SIMULATOR_UDID>'
+make smoke     DESTINATION='platform=iOS Simulator,id=<SIMULATOR_UDID>'
 ```
 
-Run a device matrix sequentially by invoking the runner for each prepared simulator. For example, replace the names and versions below with available devices on your machine:
+Useful Makefile overrides: `RESULT_DIR`, `RESULT_PATH`, `PLAN`, `PARALLEL`,
+`WORKERS`.
+
+Each run writes a uniquely named `.xcresult` under `build/test-results`,
+including on failure. Open it in Xcode or inspect it with `xcrun xcresulttool`.
+
+Parallel testing defaults to `NO`. `All.xctestplan` is marked parallelizable,
+but the current suite shares one installed app and App Switcher state, so only
+enable parallel testing after confirming the WDIO app is present on Xcode's
+simulator clones and the tests are isolated. `PARALLEL=YES WORKERS=2` is the
+supported experiment.
+
+To run a device matrix, invoke the runner sequentially per prepared simulator:
 
 ```bash
 for destination in \
@@ -55,37 +164,216 @@ for destination in \
 done
 ```
 
-Each run writes a uniquely named `.xcresult` bundle under `build/test-results`, including on test failure. Open it in Xcode or use `xcrun xcresulttool`. A CI job can archive that directory; a hosted runner must first obtain and install the separately distributed app.
+## Configuration
 
-Parallel testing defaults to `NO` so the run stays on the prepared simulator. To experiment with at most two parallel workers, run `make test PARALLEL=YES` after confirming the WDIO app is available on Xcode's simulator clones and that the tests remain isolated. Override the limit with `WORKERS=3` if needed. Xcode can schedule tests on clones; inspect the test log for the actual device. The App Switcher test uses normalized screen coordinates and an app-card accessibility label, so validate it across the selected devices and OS versions.
+`Support/DemoConfiguration.swift` holds the shared values:
+
+- App bundle ID: `org.wdiodemoapp`
+- Default timeout: 15 s
+- App Switcher card label: `WDIO`
+- Demo credentials: `test@webdriver.io` / `Test1234!`
+
+Credential values are demo-only. Do not add production secrets.
+
+Paced typing (`typeTextWithPacing`) types one character at a time and polls the
+field value until the expected prefix appears. The budget is 15 s per character
+(`timeoutPerCharacter`), polled every 0.1 s. This replaces an earlier 2 s
+predicate expectation that could expire on slow CI simulators before the first
+value read, producing false failures with messages like
+`After typing [D], expected [D], got [D]`.
+
+## Conventions
+
+- A screen is a `@MainActor` struct taking `XCUIApplication`, with:
+  - a `screen`/`open()` readiness anchor,
+  - private identifier constants,
+  - actions returning `Bool` and calling `XCTFail` with the caller's
+    `#filePath`/`#line`.
+- Reusable UI fragments (tab bar, alerts, keyboards) belong in
+  `Screens/Components`.
+- Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
+  `XCTAssertEqual` plus a message.
+- Avoid `sleep`; use `waitForExistence`, `waitForHittable`, or
+  `typeTextWithPacing`.
+- Tests relaunch the app in `setUpWithError` and terminate it in
+  `tearDownWithError`. `continueAfterFailure = false`, so the first failure
+  stops the test and captures a screenshot + hierarchy attachment.
+- When adding a test: `All` picks it up automatically; add it to `Smoke` or
+  `Lifecycle` only if it belongs there.
+
+## Adding a new test
+
+The project uses Xcode 27's folder-based target membership: any `.swift` file
+placed under `WDIODemoAutomationUITests/` is compiled automatically, so no
+manual "Add to target" step is required.
+
+Worked example: add a Home test that verifies the demo tagline is visible.
+
+1. Decide the layer. The Home screen has no screen object yet, so add
+   `Screens/HomeScreen.swift`. If the test only reuses an existing screen, skip
+   to step 3.
+
+2. Create the screen object. Keep identifiers private and actions returning
+   `Bool` so the test can assert the outcome:
+
+   ```swift
+   // WDIODemoAutomationUITests/Screens/HomeScreen.swift
+   import XCTest
+   import XCUIAutomation
+
+   @MainActor
+   struct HomeScreen {
+       private enum Identifier {
+           static let screen = "Home-screen"
+           static let tagline = "Demo app for the appium-boilerplate"
+       }
+
+       let app: XCUIApplication
+
+       var screen: XCUIElement { app.descendants(matching: .any)[Identifier.screen] }
+       var tagline: XCUIElement { app.staticTexts[Identifier.tagline] }
+
+       func open(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+           guard TabBar(app: app).open(.home, file: file, line: line) else { return false }
+           return screen.waitForExistence(timeout: DemoConfiguration.timeout)
+       }
+   }
+   ```
+
+   Verify identifiers against the real hierarchy before relying on them: run a
+   failing test (or attach `app.debugDescription`) and read the
+   `Application hierarchy` attachment, use Xcode's Accessibility Inspector, or
+   grep the app bundle's `main.jsbundle` for `testID` values.
+
+3. Write the test class. Create
+   `Tests/Home/HomeTests.swift`:
+
+   ```swift
+   // WDIODemoAutomationUITests/Tests/Home/HomeTests.swift
+   import XCTest
+   import XCUIAutomation
+
+   @MainActor
+   final class HomeTests: DemoUITestCase {
+       func testHomeShowsDemoTagline() {
+           let home = HomeScreen(app: app)
+           XCTAssertTrue(home.open(), "Home screen did not appear")
+           XCTAssertTrue(
+               home.tagline.waitForExistence(timeout: DemoConfiguration.timeout),
+               "Home tagline did not appear"
+           )
+       }
+   }
+   ```
+
+   `DemoUITestCase` already launches the app in `setUpWithError` and terminates
+   it in `tearDownWithError`, so do not launch or terminate inside the test.
+
+4. Run only the new test while iterating:
+
+   ```bash
+   xcodebuild test \
+     -project WDIODemoAutomation.xcodeproj \
+     -scheme WDIODemoAutomation \
+     -testPlan All \
+     -destination 'platform=iOS Simulator,id=<SIMULATOR_UDID>' \
+     -parallel-testing-enabled NO \
+     -only-testing:WDIODemoAutomationUITests/HomeTests/testHomeShowsDemoTagline
+   ```
+
+5. Add the test to a focused plan if it belongs there. The `All` plan includes
+   everything automatically; `Smoke` and `Lifecycle` use explicit class lists in
+   their `.xctestplan` files. Add class names (not method names) to
+   `selectedTests` only when the test fits that plan's purpose. Prefer adding a
+   new test to `Smoke` only if it is a fast critical path.
+
+6. Confirm the failure path. Temporarily break an assertion (or use a wrong
+   identifier), run the test, and check that the `.xcresult` contains the
+   `Failure screenshot` and `Application hierarchy` attachments. Restore the
+   test afterwards.
+
+7. Run the plan you touched before pushing:
+
+   ```bash
+   make test        # or: make smoke / make lifecycle
+   ```
+
+   CI runs the `All` plan on push and pull request, so a green local `All` run
+   is the closest match to CI.
+
+Checklist for a new test:
+
+- [ ] The test name describes the user-visible behavior, not the implementation.
+- [ ] Screen objects contain identifiers and actions; the test contains the
+      outcome assertions.
+- [ ] Waits are explicit; no `sleep`.
+- [ ] Selectors are confirmed against the installed app version (v2.2.0).
+- [ ] The test passes locally and in CI, and the focused plan was updated if
+      needed.
+- [ ] Test data is demo-only; no secrets or real accounts.
+
+## Reliability notes
+
+- Text entry is verified per character; long drafts are slow by design. This
+  costs roughly 1-2 s per character on CI.
+- The App Switcher test uses normalized screen coordinates and an
+  accessibility label, so re-validate it on new iOS versions and device sizes.
+- CI disables simulator password AutoFill (`com.apple.WebUI AutoFillPasswords`)
+  before the run; do the same locally if signup tests show the AutoFill sheet.
+- Tests depend on the app resetting in-memory state when relaunched; the cold
+  relaunch test asserts that behavior.
 
 ## GitHub Actions
 
-The iOS UI tests workflow runs on pushes, pull requests, and manual dispatch from the Actions tab. It selects an available iPhone simulator on GitHub's Xcode 27 runner, downloads and installs the pinned WDIO v2.2.0 simulator release, and runs the full All test plan serially. The runner image and available simulator versions can change.
+`.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, and manual
+dispatch. It:
 
-After a run, download the `ios-ui-test-results` artifact from the workflow summary and open its `.xcresult` bundle in Xcode. The artifact is uploaded even when tests fail, if a result bundle was produced. The App Switcher test has shown intermittent text-entry failures.
+1. selects the newest available iPhone simulator runtime on the `xcode-27`
+   runner and boots it,
+2. downloads, checksum-verifies, and installs WDIO v2.2.0,
+3. disables password AutoFill,
+4. runs the `All` plan serially with
+   `-parallel-testing-enabled NO`,
+5. uploads `build/test-results/*.xcresult` as `ios-ui-test-results` (14 days,
+   also on failure).
+
+Runner images and simulator versions change; if selectors or the App Switcher
+break after a runner update, check the installed app version and iOS runtime
+first.
 
 ## Run a specific test
-
-Run a single method by specifying its target, class, and method:
 
 ```bash
 xcodebuild test \
   -project WDIODemoAutomation.xcodeproj \
   -scheme WDIODemoAutomation \
-  -testPlan All \
+  -testPlan Lifecycle \
   -destination 'platform=iOS Simulator,id=<SIMULATOR_UDID>' \
   -parallel-testing-enabled NO \
-  -only-testing:WDIODemoAutomationUITests/WarmResumeTests/testFormsStateSurvivesAppSwitcher
+  -only-testing:WDIODemoAutomationUITests/WarmResumeTests/testFormsStateSurvivesHomeAndResume
 ```
 
-To run a whole class, omit the method: `-only-testing:WDIODemoAutomationUITests/WarmResumeTests`. The selected simulator must have the WDIO demo app installed.
+Run a whole class by omitting the method:
+`-only-testing:WDIODemoAutomationUITests/WarmResumeTests`.
 
-Find the values needed for the command with:
+Find the values with:
 
 - Simulator ID: `xcrun simctl list devices available`
-- Scheme and targets: `xcodebuild -list -project WDIODemoAutomation.xcodeproj`
-- Test plans: `xcodebuild -showTestPlans -project WDIODemoAutomation.xcodeproj -scheme WDIODemoAutomation`
-- Test classes and methods: use Xcode's Test navigator or inspect `WDIODemoAutomationUITests/Tests`.
+- Scheme, plans, targets: `xcodebuild -list` and
+  `xcodebuild -showTestPlans -project WDIODemoAutomation.xcodeproj -scheme WDIODemoAutomation`
+- Test classes/methods: Xcode's Test navigator or `WDIODemoAutomationUITests/Tests`
 
-The tests cover login, signup, Home/resume, cold relaunch, and returning through the iOS App Switcher. Failure attachments include a screenshot and UI hierarchy. The credentials are demo values; do not use production secrets.
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+|---|---|
+| `Failed to launch ... org.wdiodemoapp` | App not installed on that simulator; repeat setup step 4 |
+| `After typing [X], expected [X], got [X]` | Value had not settled within the per-character budget; check the attached hierarchy and CI load. Budget is now 15 s |
+| `Missing tab: ...` or screen never appears | App version changed labels/identifiers; verify v2.2.0 and update the screen object |
+| `Unable to find a destination` | Default `iPhone 16 Pro, OS=18.2` not installed; pass `DESTINATION=` |
+| Parallel run fails to launch the app | Simulator clones do not have the app installed; keep `PARALLEL=NO` or provision clones |
+
+## Security
+
+The credentials in `DemoConfiguration` are public demo values for
+`org.wdiodemoapp`. Do not replace them with production accounts or secrets.
