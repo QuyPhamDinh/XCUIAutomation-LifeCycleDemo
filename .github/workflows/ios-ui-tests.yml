@@ -28,6 +28,7 @@ jobs:
         run: mkdir -p build/test-results/steps
 
       - name: Record runner info
+        id: runner
         shell: bash
         run: |
           set -uo pipefail
@@ -35,9 +36,12 @@ jobs:
           dd if=/dev/zero of="$RUNNER_TEMP/diskcheck" bs=1048576 count=100 2>/dev/null || true
           elapsed=$(( $(date +%s) - start ))
           rm -f "$RUNNER_TEMP/diskcheck"
+          xcode_raw=$(xcodebuild -version)
+          xcode_version=$(printf '%s' "$xcode_raw" | tr '\n' '-' | tr -cd 'A-Za-z0-9._-')
+          echo "xcode_version=$xcode_version" >> "$GITHUB_OUTPUT"
           {
             echo "cpu: $(sysctl -n machdep.cpu.brand_string) cores=$(sysctl -n hw.ncpu) mem=$(sysctl -n hw.memsize)"
-            echo "xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "xcode: $(printf '%s' "$xcode_raw" | tr '\n' ' ')"
             echo "disk-root: $(df -h / | tail -1)"
             echo "disk-write-100MB-seconds: $elapsed"
           } | tee build/test-results/runner.txt
@@ -64,18 +68,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcode_version=$(xcodebuild -version | tr '\n' '-' | tr -cd 'A-Za-z0-9._-')
+          xcode_version="${{ steps.runner.outputs.xcode_version }}"
           simulator_runtime=$(printf '%s' "${{ steps.simulator.outputs.runtime }}" | tr -cd 'A-Za-z0-9._-')
           prefix="derived-data-${xcode_version}-${simulator_runtime}-"
-          # Hash tracked blobs rather than walking the workspace: hashFiles has
-          # taken a minute on a stalled runner, and build output must not leak
-          # into the key.
+          # Hash tracked blobs rather than walking the workspace: build output
+          # must not leak into the key, and hashFiles has cost a minute here.
+          start=$(date +%s)
           sources_hash=$(git ls-tree -r HEAD -- \
             WDIODemoAutomation.xcodeproj \
             LifeCycleDemo \
             WDIODemoAutomationUITests \
             '*.xctestplan' \
             '**/Package.resolved' | shasum -a 256 | cut -d' ' -f1)
+          echo "hashed tracked sources in $(( $(date +%s) - start ))s"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=${prefix}${sources_hash}" >> "$GITHUB_OUTPUT"
 
