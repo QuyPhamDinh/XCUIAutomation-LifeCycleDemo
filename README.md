@@ -202,11 +202,16 @@ verification. Presence checks use XCTest's `waitForExistence`/
 
 ## Conventions
 
-- A screen is a `@MainActor` struct taking `XCUIApplication`, with:
-  - a `screen`/`open()` readiness anchor,
-  - private identifier constants,
+- A screen is a `@MainActor` struct conforming to `Screen`
+  (`Support/Screen.swift`), taking `XCUIApplication` and exposing:
+  - `tab`, `screen`, plus the inherited `open()` and `waitForReady()`,
+  - internal `Identifier` constants so tests and components can reuse them
+    instead of duplicating selector literals,
   - actions returning `Bool` and calling `XCTFail` with the caller's
     `#filePath`/`#line`.
+- Tests call `open()`/`waitForReady()`; do not wait on a screen's `screen`
+  element directly. If readiness means more than the anchor, override
+  `waitForReady` in that screen so every test picks up the change.
 - Reusable UI fragments (tab bar, alerts, keyboards) belong in
   `Screens/Components`.
 - Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
@@ -231,8 +236,10 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    `Screens/HomeScreen.swift`. If the test only reuses an existing screen, skip
    to step 3.
 
-2. Create the screen object. Keep identifiers private and actions returning
-   `Bool` so the test can assert the outcome:
+2. Create the screen object. Conform to `Screen` and keep identifiers
+   internal (not `private`) so tests and components can reuse them. The
+   protocol supplies `open()` and `waitForReady()`; override `waitForReady`
+   only when readiness needs more than the anchor:
 
    ```swift
    // WDIODemoAutomationUITests/Screens/HomeScreen.swift
@@ -240,21 +247,17 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    import XCUIAutomation
 
    @MainActor
-   struct HomeScreen {
-       private enum Identifier {
+   struct HomeScreen: Screen {
+       enum Identifier {
            static let screen = "Home-screen"
            static let tagline = "Demo app for the appium-boilerplate"
        }
 
        let app: XCUIApplication
+       var tab: AppTab { .home }
 
        var screen: XCUIElement { app.descendants(matching: .any)[Identifier.screen] }
        var tagline: XCUIElement { app.staticTexts[Identifier.tagline] }
-
-       func open(file: StaticString = #filePath, line: UInt = #line) -> Bool {
-           guard TabBar(app: app).open(.home, file: file, line: line) else { return false }
-           return screen.waitForExistence(timeout: DemoConfiguration.timeout)
-       }
    }
    ```
 

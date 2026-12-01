@@ -2,8 +2,8 @@ import XCTest
 import XCUIAutomation
 
 @MainActor
-struct LoginScreen {
-    private enum Identifier {
+struct LoginScreen: Screen {
+    enum Identifier {
         static let screen = "Login-screen"
         static let loginContainer = "button-login-container"
         static let signupContainer = "button-sign-up-container"
@@ -15,14 +15,12 @@ struct LoginScreen {
     }
 
     let app: XCUIApplication
+    var tab: AppTab { .login }
+
+    var screen: XCUIElement { element(Identifier.screen) }
 
     private func element(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any)[identifier]
-    }
-
-    func open(file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard TabBar(app: app).open(.login, file: file, line: line) else { return false }
-        return element(Identifier.screen).waitForExistence(timeout: DemoConfiguration.timeout)
     }
 
     @discardableResult
@@ -37,7 +35,7 @@ struct LoginScreen {
                                password: password ?? DemoConfiguration.password,
                                file: file, line: line) else { return false }
         return element(Identifier.loginButton).scrollToAndTap(
-            in: element(Identifier.screen),
+            in: screen,
             message: "Submit button was not reachable: \(Identifier.loginButton)",
             file: file,
             line: line
@@ -60,7 +58,7 @@ struct LoginScreen {
             repeatPassword.typeText(confirm)
         }
         return element(Identifier.signupButton).scrollToAndTap(
-            in: element(Identifier.screen),
+            in: screen,
             message: "Submit button was not reachable: \(Identifier.signupButton)",
             file: file,
             line: line
