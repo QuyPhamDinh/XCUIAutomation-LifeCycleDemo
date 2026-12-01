@@ -6,9 +6,16 @@ result bundle Xcode writes for a normal run. When tests are run with
 ``-retry-tests-on-failure``, a test that failed an attempt but ultimately
 passed is reported as flaky.
 
+Optionally reads CI step timings from a directory of ``*.timing`` files
+(``<start-epoch> <end-epoch>``) and flags tests over a duration budget. A
+budget breach is reported, never fatal, so slow tests stay visible without
+turning the build red.
+
 Usage:
     python3 scripts/test-report.py \
         --result 'build/test-results/*.xcresult' \
+        --steps build/test-results/steps \
+        --budget 60 \
         --output build/test-results \
         --github-summary "$GITHUB_STEP_SUMMARY"
 """
@@ -21,6 +28,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+DEFAULT_BUDGET_SECONDS = 60.0
 
 
 def xcresult_json(subcommand: str, path: Path) -> dict:
@@ -106,13 +115,56 @@ def format_duration(seconds: float) -> str:
     return f"{remainder}s"
 
 
-def markdown_for(bundle: Path, summary: dict, rows: list, slowest: int) -> list[str]:
+def load_step_timings(directory: str | None) -> list[dict]:
+    """Read ``*.timing`` files written by CI steps (``<start> <end>``)."""
+    if not directory:
+        return []
+    steps = []
+    for path in sorted(Path(directory).glob("*.timing")):
+        try:
+            start, end = (float(part) for part in path.read_text().split())
+        except (OSError, ValueError):
+            print(f"warning: could not read step timing {path}", file=sys.stderr)
+            continue
+        if end < start:
+            continue
+        steps.append({
+            "step": path.stem.replace("-", " "),
+            "duration": round(end - start, 1),
+        })
+    steps.sort(key=lambda step: step["duration"], reverse=True)
+    return steps
+
+
+def markdown_for_steps(steps: list[dict]) -> list[str]:
+    if not steps:
+        return []
+    total = sum(step["duration"] for step in steps)
+    lines = [
+        "### CI step timings",
+        "",
+        "| Step | Duration |",
+        "|---|---:|",
+    ]
+    for step in steps:
+        lines.append(f"| {step['step']} | {format_duration(step['duration'])} |")
+    lines.extend([
+        f"| **accounted** | **{format_duration(total)}** |",
+        "",
+    ])
+    return lines
+
+
+def markdown_for(
+    bundle: Path, summary: dict, rows: list, slowest: int, budget: float
+) -> list[str]:
     total = len(rows)
     flaky = sum(1 for row in rows if row["flaky"])
     flake_rate = (flaky / total * 100) if total else 0.0
     failed = sum(1 for row in rows if row["result"] == "Failed")
     skipped = sum(1 for row in rows if row["result"] == "Skipped")
     duration = sum(row["duration"] for row in rows)
+    over_budget = [row for row in rows if budget > 0 and row["duration"] > budget]
 
     lines = [
         f"### Test summary — `{bundle.name}`",
@@ -125,13 +177,30 @@ def markdown_for(bundle: Path, summary: dict, rows: list, slowest: int) -> list[
         "",
         f"Flake rate: **{flake_rate:.1f}%** ({flaky} of {total} tests)",
         "",
+    ]
+    if budget > 0:
+        if over_budget:
+            names = ", ".join(
+                f"`{row['test']}` ({row['duration']:.1f}s)" for row in over_budget
+            )
+            lines.append(
+                f"Duration budget: **{budget:g}s** · "
+                f"**{len(over_budget)} over budget**: {names}"
+            )
+        else:
+            lines.append(
+                f"Duration budget: **{budget:g}s** · no tests over budget"
+            )
+        lines.append("")
+    lines.extend([
         "| Test | Result | Attempts | Duration | Flaky |",
         "|---|---|---:|---:|:---:|",
-    ]
+    ])
     for row in rows[:slowest] if slowest > 0 else rows:
+        marker = " ⚠" if budget > 0 and row["duration"] > budget else ""
         lines.append(
             f"| `{row['test']}` | {row['result']} | {row['attempts']} "
-            f"| {row['duration']:.1f}s | {'yes' if row['flaky'] else ''} |"
+            f"| {row['duration']:.1f}s{marker} | {'yes' if row['flaky'] else ''} |"
         )
     if slowest > 0 and len(rows) > slowest:
         lines.append(f"| _+{len(rows) - slowest} more tests_ | | | | |")
@@ -144,6 +213,15 @@ def main() -> int:
     parser.add_argument(
         "--result", action="append", required=True,
         help="Path or glob to an .xcresult bundle (repeatable).",
+    )
+    parser.add_argument(
+        "--steps",
+        help="Directory of CI step timing files (*.timing) to include in the report.",
+    )
+    parser.add_argument(
+        "--budget", type=float, default=DEFAULT_BUDGET_SECONDS,
+        help="Per-test duration budget in seconds; slower tests are flagged, "
+             "not failed. 0 disables the check (default: 60).",
     )
     parser.add_argument(
         "--output", help="Directory for report.md and report.json.",
@@ -172,6 +250,7 @@ def main() -> int:
     payload = {"bundles": []}
     total_tests = 0
     total_flaky = 0
+    over_budget = []
 
     for path in paths:
         try:
@@ -181,7 +260,17 @@ def main() -> int:
             continue
         total_tests += len(rows)
         total_flaky += sum(1 for row in rows if row["flaky"])
-        markdown.extend(markdown_for(path, summary, rows, args.slowest))
+        if args.budget > 0:
+            over_budget.extend(
+                {
+                    "test": row["test"],
+                    "duration": row["duration"],
+                    "bundle": path.name,
+                }
+                for row in rows
+                if row["duration"] > args.budget
+            )
+        markdown.extend(markdown_for(path, summary, rows, args.slowest, args.budget))
         payload["bundles"].append({
             "path": str(path),
             "result": summary.get("result"),
@@ -196,10 +285,15 @@ def main() -> int:
         return 1
 
     flake_rate = (total_flaky / total_tests * 100) if total_tests else 0.0
+    steps = load_step_timings(args.steps)
     payload["totalTests"] = total_tests
     payload["flakyTests"] = total_flaky
     payload["flakeRate"] = round(flake_rate, 2)
+    payload["budgetSeconds"] = args.budget
+    payload["overBudget"] = over_budget
+    payload["steps"] = steps
 
+    markdown.extend(markdown_for_steps(steps))
     markdown.extend([
         f"**Overall flake rate: {flake_rate:.1f}% ({total_flaky} of {total_tests} tests)**",
         "",

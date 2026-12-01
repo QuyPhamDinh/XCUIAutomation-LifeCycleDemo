@@ -160,6 +160,12 @@ python3 scripts/test-report.py \
 The report is printed, and `report.md`/`report.json` are written to
 `--output`. Flake detection needs retries, so pair it with `RETRY=YES`.
 
+Tests slower than `--budget` seconds (default 60) are marked with ⚠ in the
+table and listed in `overBudget`. A budget breach is a warning, not a failure,
+so slow tests stay visible without failing the run. Pass `--budget 0` to
+disable the check. `--steps <dir>` adds CI step timings from `*.timing` files
+(`<start-epoch> <end-epoch>`) to the markdown and JSON report.
+
 Parallel testing defaults to `NO`. `All.xctestplan` is marked parallelizable,
 but the current suite shares one installed app and App Switcher state, so only
 enable parallel testing after confirming the WDIO app is present on Xcode's
@@ -356,14 +362,21 @@ dispatch. It:
    runner and boots it,
 2. downloads, checksum-verifies, and installs WDIO v2.2.0,
 3. disables password AutoFill,
-4. runs the `All` plan serially with
-   `-parallel-testing-enabled NO`, retrying each failing test once
+4. builds the test bundle once with `build-for-testing`,
+5. runs the `All` plan from that bundle with `test-without-building`,
+   serially (`-parallel-testing-enabled NO`), retrying each failing test once
    (`-retry-tests-on-failure -test-iterations 2`),
-5. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
-   durations and the flake rate to the workflow summary, and saves
-   `report.md`/`report.json` next to the result bundle,
-6. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
+6. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
+   durations, the flake rate, CI step timings, and over-budget warnings to the
+   workflow summary, and saves `report.md`/`report.json` next to the result
+   bundle,
+7. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
    failure).
+
+Build and run are separate steps so their timings are visible. Each measured
+step writes a `<start> <end>` epoch pair to `build/test-results/steps/*.timing`;
+`test-report.py --steps` turns those into the step table, giving every run a
+comparable baseline in `report.json`.
 
 The report marks a test as flaky when an attempt failed but a later attempt
 passed, so the flake rate reflects real retries rather than prose notes.
