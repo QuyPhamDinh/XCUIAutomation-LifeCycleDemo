@@ -15,7 +15,7 @@ final class WarmResumeTests: DemoUITestCase {
         XCTAssertTrue(lifecycle.sendToBackground(), "App did not enter background")
         XCTAssertTrue(lifecycle.resume(), "App did not return to the foreground")
 
-        XCTAssertTrue(forms.screen.waitForExistence(timeout: DemoConfiguration.timeout))
+        XCTAssertTrue(forms.waitForReady(), "Forms screen did not reappear after Home")
         XCTAssertEqual(forms.inputValue, "Draft before switching")
         XCTAssertTrue(forms.isOn)
     }
@@ -30,7 +30,7 @@ final class WarmResumeTests: DemoUITestCase {
         lifecycle.openAppSwitcher()
         XCTAssertTrue(lifecycle.resumeFromAppSwitcher(), "Could not resume from App Switcher")
 
-        XCTAssertTrue(forms.screen.waitForExistence(timeout: DemoConfiguration.timeout))
+        XCTAssertTrue(forms.waitForReady(), "Forms screen did not reappear after App Switcher")
         XCTAssertEqual(forms.inputValue, "iOS draft")
         XCTAssertTrue(forms.isOn)
     }

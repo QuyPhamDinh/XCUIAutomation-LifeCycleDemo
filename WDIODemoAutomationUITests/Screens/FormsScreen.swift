@@ -2,23 +2,24 @@ import XCTest
 import XCUIAutomation
 
 @MainActor
-struct FormsScreen {
-    private enum Identifier {
+struct FormsScreen: Screen {
+    enum Identifier {
         static let screen = "Forms-screen"
         static let textInput = "text-input"
         static let toggle = "switch"
     }
 
+    /// The text field reports its placeholder as `value` while empty.
+    static let emptyPlaceholder = "Type something"
+    static let switchOnValue = "1"
+    static let switchOffValue = "0"
+
     let app: XCUIApplication
+    var tab: AppTab { .forms }
 
     var screen: XCUIElement { app.descendants(matching: .any)[Identifier.screen] }
     var input: XCUIElement { app.textFields[Identifier.textInput] }
     var toggle: XCUIElement { app.switches[Identifier.toggle] }
-
-    func open(file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard TabBar(app: app).open(.forms, file: file, line: line) else { return false }
-        return screen.waitForExistence(timeout: DemoConfiguration.timeout)
-    }
 
     @discardableResult
     func enter(_ text: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
@@ -39,11 +40,11 @@ struct FormsScreen {
 
     var isInputEmpty: Bool {
         let value = inputValue
-        return value.isEmpty || value == "Type something"
+        return value.isEmpty || value == Self.emptyPlaceholder
     }
 
     var isOn: Bool {
-        (toggle.value as? String) == "1"
+        (toggle.value as? String) == Self.switchOnValue
     }
 
     @discardableResult
@@ -55,7 +56,8 @@ struct FormsScreen {
         if isOn != on {
             toggle.tap()
         }
-        guard toggle.waitForValue(on ? "1" : "0", timeout: DemoConfiguration.timeout) else {
+        let expectedValue = on ? Self.switchOnValue : Self.switchOffValue
+        guard toggle.waitForValue(expectedValue, timeout: DemoConfiguration.timeout) else {
             XCTFail("Switch did not turn \(on ? "on" : "off")", file: file, line: line)
             return false
         }
