@@ -362,11 +362,11 @@ Checklist for a new test:
 `.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, manual
 dispatch, and a weekly schedule (the runtime canary). It:
 
-1. resolves the pinned simulator from `ci/simulator.json`, boots it, and in the
-   same `Prepare simulator` step downloads, checksum-verifies, and installs
-   WDIO v2.2.0. The app download and the password-AutoFill write both run while
-   the simulator finishes booting, then the step verifies AutoFill and the
-   install before continuing,
+1. resolves the pinned simulator from `ci/simulator.json` and, in the same
+   `Prepare simulator` step, disables password AutoFill, downloads and
+   checksum-verifies WDIO v2.2.0 while the simulator boots, and installs the
+   app. AutoFill is written to the simulator's preference file before boot, so
+   the first cold `simctl spawn` is not on the critical path,
 2. computes a cache key from the Xcode version and build inputs, then restores
    `build/DerivedData` from the Actions cache,
 3. builds the test bundle with `build-for-testing` only on a cache miss,
@@ -379,7 +379,9 @@ dispatch, and a weekly schedule (the runtime canary). It:
    bundle,
 6. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
    failure),
-7. shuts the simulator down and removes temporary download/build directories.
+7. removes temporary download/build directories after the artifact upload.
+   The simulator itself is left to the runner teardown; an explicit
+   `simctl shutdown` proved slower than teardown on the hosted runner.
 
 Build and run are separate steps so their timings are visible. Each measured
 step writes a `<start> <end>` epoch pair to `build/test-results/steps/*.timing`;

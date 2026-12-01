@@ -21,7 +21,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -175,51 +174,65 @@ def booted_udids() -> set[str]:
     return {entry["udid"] for entries in devices.values() for entry in entries}
 
 
-def ensure_booted(device: Device) -> None:
-    if device.udid in booted_udids():
+def ensure_booted(device: Device, already_booted: bool) -> None:
+    if already_booted:
         log("simulator already booted")
-    else:
-        log(f"booting {device.name} ({device.udid})")
-        run(["xcrun", "simctl", "boot", device.udid], timeout=300)
+        return
+    log(f"booting {device.name} ({device.udid})")
+    run(["xcrun", "simctl", "boot", device.udid], timeout=300)
 
 
-def start_autofill_write(udid: str) -> threading.Thread:
-    """Start the AutoFill write while the simulator is still booting.
+def autofill_plist(udid: str) -> Path:
+    return (
+        Path.home()
+        / "Library/Developer/CoreSimulator/Devices"
+        / udid
+        / "data/Library/Preferences/com.apple.WebUI.plist"
+    )
+
+
+def plist_bool(path: Path, key: str) -> str | None:
+    result = subprocess.run(
+        ["plutil", "-extract", key, "raw", "-o", "-", str(path)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip()
+
+
+def disable_autofill_preboot(device: Device) -> None:
+    """Disable AutoFill before boot by editing the simulator's preference file.
 
     The first ``simctl spawn`` on a cold simulator can spend minutes waiting
-    for services. Retrying in the background overlaps that wait with
-    ``bootstatus`` instead of paying for it afterwards. ``verify_autofill``
-    is still authoritative once boot completes.
+    for services. Writing the plist while the device is shut down avoids that
+    wait; the simulator reads the value during boot.
     """
-    log("disabling AutoFill while the simulator finishes booting")
-
-    def worker() -> None:
-        deadline = time.monotonic() + 300
-        while time.monotonic() < deadline:
-            try:
-                result = subprocess.run(
-                    [
-                        "xcrun", "simctl", "spawn", udid,
-                        "defaults", "write", "com.apple.WebUI",
-                        "AutoFillPasswords", "-bool", "false",
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30,
-                )
-            except subprocess.TimeoutExpired:
-                continue
-            if result.returncode == 0:
-                return
-            time.sleep(2)
-        log("warning: background AutoFill write did not finish; retrying after boot")
-
-    thread = threading.Thread(target=worker, name="autofill", daemon=True)
-    thread.start()
-    return thread
+    path = autofill_plist(device.udid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    set_result = subprocess.run(
+        ["/usr/libexec/PlistBuddy", "-c", "Set :AutoFillPasswords false", str(path)],
+        text=True,
+        capture_output=True,
+    )
+    if set_result.returncode != 0:
+        run(
+            [
+                "/usr/libexec/PlistBuddy", "-c",
+                "Add :AutoFillPasswords bool false", str(path),
+            ],
+            timeout=60,
+        )
+    value = plist_bool(path, "AutoFillPasswords")
+    if value != "false":
+        raise SystemExit(
+            f"error: could not disable AutoFill before boot (value={value!r})"
+        )
+    log("AutoFill disabled in the simulator preferences before boot")
 
 
-def read_autofill(udid: str) -> str:
+def read_live_autofill(udid: str) -> str:
     result = subprocess.run(
         [
             "xcrun", "simctl", "spawn", udid,
@@ -227,28 +240,23 @@ def read_autofill(udid: str) -> str:
         ],
         text=True,
         capture_output=True,
-        timeout=180,
+        timeout=300,
     )
     if result.returncode != 0:
         return ""
     return result.stdout.strip()
 
 
-def verify_autofill(udid: str) -> None:
-    value = read_autofill(udid)
-    if value == "0":
-        return
-
-    # The write can land before boot finishes and be reset; reapply once booted.
-    log(f"AutoFillPasswords is {value!r} after boot; rewriting")
+def configure_autofill_live(udid: str) -> None:
+    log("setting AutoFill through the booted simulator")
     run(
         [
             "xcrun", "simctl", "spawn", udid,
             "defaults", "write", "com.apple.WebUI", "AutoFillPasswords", "-bool", "false",
         ],
-        timeout=180,
+        timeout=300,
     )
-    value = read_autofill(udid)
+    value = read_live_autofill(udid)
     if value != "0":
         raise SystemExit(f"error: AutoFillPasswords is {value!r}, expected '0'")
 
@@ -339,19 +347,17 @@ def main() -> int:
     workdir = Path(tempfile.mkdtemp(prefix="wdio-simulator-"))
     download: subprocess.Popen | None = None
     try:
+        booted_before = device.udid in booted_udids()
+        if not booted_before:
+            disable_autofill_preboot(device)
+
         zip_path = workdir / "wdio.zip"
         download = start_download(zip_path)
 
         boot_started = time.monotonic()
-        ensure_booted(device)
-        autofill = start_autofill_write(device.udid)
-        try:
-            log("waiting for boot status")
-            run(["xcrun", "simctl", "bootstatus", device.udid, "-b"], timeout=600)
-        finally:
-            autofill.join(timeout=60)
-        if autofill.is_alive():
-            log("warning: background AutoFill writer is still running")
+        ensure_booted(device, booted_before)
+        log("waiting for boot status")
+        run(["xcrun", "simctl", "bootstatus", device.udid, "-b"], timeout=600)
         log(f"boot finished in {time.monotonic() - boot_started:.1f}s")
 
         if download.wait() != 0:
@@ -363,7 +369,13 @@ def main() -> int:
         download = None
 
         autofill_started = time.monotonic()
-        verify_autofill(device.udid)
+        if booted_before:
+            configure_autofill_live(device.udid)
+        else:
+            value = plist_bool(autofill_plist(device.udid), "AutoFillPasswords")
+            if value != "false":
+                log("preboot AutoFill value was not preserved; falling back")
+                configure_autofill_live(device.udid)
         log(f"AutoFill verified in {time.monotonic() - autofill_started:.1f}s")
 
         install_app(device.udid, verify_and_extract(zip_path, workdir))

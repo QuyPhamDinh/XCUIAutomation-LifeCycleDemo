@@ -131,11 +131,6 @@ jobs:
       - name: Clean up
         if: always()
         shell: bash
-        env:
-          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
-          if [ -n "${SIMULATOR_UDID:-}" ]; then
-            xcrun simctl shutdown "$SIMULATOR_UDID" 2>/dev/null || true
-          fi
           rm -rf "$RUNNER_TEMP/wdio.zip" "$RUNNER_TEMP/wdio-app" "$RUNNER_TEMP/simulators.json"
           rm -rf build/DerivedData
