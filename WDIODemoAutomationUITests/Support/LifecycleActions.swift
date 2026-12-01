@@ -8,19 +8,31 @@ struct LifecycleActions {
     @discardableResult
     func sendToBackground(file: StaticString = #filePath, line: UInt = #line) -> Bool {
         XCUIDevice.shared.press(.home)
-        let backgrounded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        guard Wait.until({
             app.state == .runningBackground || app.state == .runningBackgroundSuspended
-        }, object: nil)
-        let result = XCTWaiter.wait(for: [backgrounded], timeout: DemoConfiguration.timeout)
-        if result != .completed {
-            XCTFail("The app did not enter the background", file: file, line: line)
+        }) else {
+            XCTFail(
+                "The app did not enter the background (state: \(String(describing: app.state)))",
+                file: file,
+                line: line
+            )
             return false
         }
         return true
     }
 
-    func resume() {
+    @discardableResult
+    func resume(file: StaticString = #filePath, line: UInt = #line) -> Bool {
         app.activate()
+        guard Wait.until({ app.state == .runningForeground }) else {
+            XCTFail(
+                "The app did not return to the foreground after resume (state: \(String(describing: app.state)))",
+                file: file,
+                line: line
+            )
+            return false
+        }
+        return true
     }
 
     func openAppSwitcher() {
