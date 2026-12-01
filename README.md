@@ -362,24 +362,26 @@ Checklist for a new test:
 `.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, manual
 dispatch, and a weekly schedule (the runtime canary). It:
 
-1. resolves the pinned simulator from `ci/simulator.json` and, in the same
-   `Prepare simulator` step, disables password AutoFill, downloads and
-   checksum-verifies WDIO v2.2.0 while the simulator boots, and installs the
-   app. AutoFill is written to the simulator's preference file before boot, so
-   the first cold `simctl spawn` is not on the critical path,
-2. computes a cache key from the Xcode version and build inputs, then restores
+1. records runner CPU, disk, and Xcode version to `build/test-results/runner.txt`
+   so slow-runner variance is visible in the artifact,
+2. resolves the pinned simulator from `ci/simulator.json` and, in the same
+   `Prepare simulator` step, disables password AutoFill, downloads,
+   checksum-verifies, and extracts WDIO v2.2.0 while the simulator boots, then
+   installs the app. AutoFill is written to the simulator's preference file
+   before boot, so the first cold `simctl spawn` is not on the critical path,
+3. computes a cache key from the Xcode version and build inputs, then restores
    `build/DerivedData` from the Actions cache,
-3. builds the test bundle with `build-for-testing` only on a cache miss,
-4. runs the `All` plan from the cached `.xctestrun` with
+4. builds the test bundle with `build-for-testing` only on a cache miss,
+5. runs the `All` plan from the cached `.xctestrun` with
    `test-without-building`, serially (`-parallel-testing-enabled NO`), retrying
    each failing test once (`-retry-tests-on-failure -test-iterations 2`),
-5. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
+6. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
    durations, the flake rate, CI step timings, and over-budget warnings to the
    workflow summary, and saves `report.md`/`report.json` next to the result
    bundle,
-6. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
+7. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
    failure),
-7. removes temporary download/build directories after the artifact upload.
+8. removes temporary download/build directories after the artifact upload.
    The simulator itself is left to the runner teardown; an explicit
    `simctl shutdown` proved slower than teardown on the hosted runner.
 

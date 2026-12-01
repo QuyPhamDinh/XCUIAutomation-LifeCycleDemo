@@ -21,7 +21,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -261,16 +263,14 @@ def configure_autofill_live(udid: str) -> None:
         raise SystemExit(f"error: AutoFillPasswords is {value!r}, expected '0'")
 
 
-def start_download(destination: Path) -> subprocess.Popen:
+def download_app(destination: Path) -> None:
     log("downloading WDIO demo app")
-    return subprocess.Popen(
+    run(
         [
             "curl", "-fL", "--retry", "3", "--silent", "--show-error",
             "-o", str(destination), APP_URL,
         ],
-        stdout=sys.stderr,
-        stderr=sys.stderr,
-        text=True,
+        timeout=600,
     )
 
 
@@ -288,6 +288,34 @@ def verify_and_extract(zip_path: Path, workdir: Path) -> Path:
     if not apps:
         raise SystemExit("error: no .app bundle found in release archive")
     return min(apps, key=lambda path: len(path.parts))
+
+
+def start_app_prep(workdir: Path) -> Future[Path]:
+    """Download, verify, and extract the app while the simulator boots.
+
+    Extraction is disk-heavy and measured over two minutes on a loaded runner,
+    so it runs on its own thread instead of after ``bootstatus``. The result
+    is awaited right before install; failures propagate through the future.
+    """
+
+    def worker() -> Path:
+        zip_path = workdir / "wdio.zip"
+        download_app(zip_path)
+        log("verifying and extracting the app")
+        app = verify_and_extract(zip_path, workdir)
+        log(f"app ready: {app.name}")
+        return app
+
+    future: Future[Path] = Future()
+
+    def runner() -> None:
+        try:
+            future.set_result(worker())
+        except BaseException as error:  # re-raised by future.result()
+            future.set_exception(error)
+
+    threading.Thread(target=runner, name="app-prep", daemon=True).start()
+    return future
 
 
 def install_app(udid: str, app_path: Path) -> None:
@@ -345,28 +373,18 @@ def main() -> int:
         )
 
     workdir = Path(tempfile.mkdtemp(prefix="wdio-simulator-"))
-    download: subprocess.Popen | None = None
     try:
         booted_before = device.udid in booted_udids()
         if not booted_before:
             disable_autofill_preboot(device)
 
-        zip_path = workdir / "wdio.zip"
-        download = start_download(zip_path)
+        app = start_app_prep(workdir)
 
         boot_started = time.monotonic()
         ensure_booted(device, booted_before)
         log("waiting for boot status")
         run(["xcrun", "simctl", "bootstatus", device.udid, "-b"], timeout=600)
         log(f"boot finished in {time.monotonic() - boot_started:.1f}s")
-
-        if download.wait() != 0:
-            raise SystemExit("error: app download failed")
-        log(
-            "download finished in "
-            f"{time.monotonic() - boot_started:.1f}s (overlapped with boot)"
-        )
-        download = None
 
         autofill_started = time.monotonic()
         if booted_before:
@@ -378,10 +396,13 @@ def main() -> int:
                 configure_autofill_live(device.udid)
         log(f"AutoFill verified in {time.monotonic() - autofill_started:.1f}s")
 
-        install_app(device.udid, verify_and_extract(zip_path, workdir))
+        app_path = app.result()
+        log(
+            "app prepared in "
+            f"{time.monotonic() - started:.1f}s (overlapped with boot)"
+        )
+        install_app(device.udid, app_path)
     finally:
-        if download is not None and download.poll() is None:
-            download.kill()
         shutil.rmtree(workdir, ignore_errors=True)
 
     log(f"simulator ready in {time.monotonic() - started:.1f}s")

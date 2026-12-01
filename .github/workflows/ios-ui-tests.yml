@@ -27,6 +27,21 @@ jobs:
       - name: Prepare results directory
         run: mkdir -p build/test-results/steps
 
+      - name: Record runner info
+        shell: bash
+        run: |
+          set -uo pipefail
+          start=$(date +%s)
+          dd if=/dev/zero of="$RUNNER_TEMP/diskcheck" bs=1048576 count=100 2>/dev/null || true
+          elapsed=$(( $(date +%s) - start ))
+          rm -f "$RUNNER_TEMP/diskcheck"
+          {
+            echo "cpu: $(sysctl -n machdep.cpu.brand_string) cores=$(sysctl -n hw.ncpu) mem=$(sysctl -n hw.memsize)"
+            echo "xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "disk-root: $(df -h / | tail -1)"
+            echo "disk-write-100MB-seconds: $elapsed"
+          } | tee build/test-results/runner.txt
+
       - name: Prepare simulator
         id: simulator
         shell: bash
