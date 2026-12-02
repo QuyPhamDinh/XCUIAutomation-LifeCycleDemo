@@ -117,10 +117,10 @@ assert opposite outcomes:
 | Warm resume via Home | `XCUIDevice.press(.home)`, then `app.activate()` | Draft and switch `on` are preserved |
 | Warm resume via App Switcher | Bottom-edge swipe up and hold, tap the `WDIO` app card | Draft and switch `on` are preserved |
 
-The warm-resume tests type their draft through `typeTextWithPacing`, which
-verifies each accumulated prefix, so a slow simulator cannot silently drop
-characters. The cold relaunch test uses the faster whole-string `enter(_:)`
-because it does not need to verify intermediate state.
+Every draft is entered through `typeTextVerified`, which reads the field value
+back before the test continues. Whole-value typing keeps the lifecycle tests
+fast; the verification and retry keep a dropped character from changing what
+the test is asserting.
 
 ## Test plans and runner
 
@@ -164,6 +164,26 @@ python3 scripts/test-report.py \
 The report is printed, and `report.md`/`report.json` are written to
 `--output`. Flake detection needs retries, so pair it with `RETRY=YES`.
 
+### Repeating a test
+
+A single green run is not evidence that a typing change is stable. Run the same
+test several times before trusting it:
+
+```bash
+make repeat PLAN=Smoke ONLY=LoginTests REPEAT=5
+python3 scripts/repeat-tests.py --only-testing LoginTests --iterations 5 \
+  --reset-simulator
+```
+
+Each iteration writes `run-NN.xcresult`, `run-NN.log`, and `summary.json` under
+`build/repeat/<plan>-<timestamp>/`. The summary prints per-test pass counts,
+median/min/max durations, and typing-mode totals (`whole`, `suffix-repair`,
+`paced-fallback`, `failed`). `--reset-simulator` reboots the device between runs
+to clear a wedged HID/keyboard service. The command exits non-zero if any run
+fails. `ONLY` accepts one or more classes or `Class/method` values, for example
+`ONLY="LoginTests SignupTests"`. The harness reuses the existing `.xctestrun`;
+pass `REPEAT_BUILD=YES` (or `--build`) after changing test code.
+
 Tests slower than `--budget` seconds (default 60) are marked with ⚠ in the
 table and listed in `overBudget`. A budget breach is a warning, not a failure,
 so slow tests stay visible without failing the run. Pass `--budget 0` to
@@ -197,13 +217,85 @@ done
 
 Credential values are demo-only. Do not add production secrets.
 
-Paced typing (`typeTextWithPacing`) types one character at a time and polls the
-field value until the expected prefix appears. The budget is 15 s per character
-(`timeoutPerCharacter`), polled every 0.25 s; the first read is immediate, so
-text that already matches never waits. This replaces an earlier 2 s predicate
-expectation that could expire on slow CI simulators before the first value read,
-producing false failures with messages like
-`After typing [D], expected [D], got [D]`.
+### Typing and simulator locale
+
+`typeTextVerified` (`Support/XCUIElement+VerifiedTyping.swift`) is the default
+path for every field. It waits for the keyboard to exist, types the whole value
+in one `typeText` call, and reads `value` back. On a mismatch it clears the
+field and retries, three attempts by default. If all attempts miss, it clears
+once more and falls back to `typeTextWithPacing`, which verifies each character
+and remains the slowest, most conservative option.
+
+Whole-value typing avoids one accessibility snapshot per character — the
+expensive part on CI — while the read-back and retry keep a dropped character
+from becoming a flaky pass. Secure fields report bullets instead of text, so
+they are verified by bullet count; the alert assertion after login/signup is
+still the semantic check.
+
+Each field logs a marker that the repeat harness counts:
+
+```text
+[typing] whole field=input-email chars=17 elapsed=0.60s
+[typing] mismatch stage=attempt-1 field=input-email expected="test@..." actual="tst@..."
+[typing] paced-fallback field=input-email chars=17 elapsed=13.01s
+```
+
+Typing is layout-sensitive: a Vietnamese or AZERTY keyboard can transform or
+drop characters, which looks like an intermittent typing bug.
+`scripts/prepare-simulator.py` pins `AppleLocale=en_US`, `AppleLanguages`
+`[en-US]`, and the en-US QWERTY keyboard before boot, records them in
+`--metadata` under `typing`, and repairs an already-booted simulator with
+`defaults write`. A mismatch at the first character usually means the keyboard
+is not en-US; `typeTextWithPacing` fails with an explicit layout hint instead of
+retrying silently.
+
+Input assistance is disabled in the same step, before boot:
+
+- autocorrection, autocapitalization, and spell checking
+  (`KeyboardAutocorrection`, `KeyboardAutocapitalization`,
+  `KeyboardCheckSpelling`),
+- smart punctuation and the double-space period shortcut
+  (`KeyboardSmartPunctuation`, `KeyboardPeriodShortcut`),
+- the prediction bar and inline completion (`KeyboardPrediction`,
+  `KeyboardInlineCompletion`),
+- the hardware-keyboard variants, so a host keyboard cannot re-enable them.
+
+These settings are per-layout, so installing or switching a keyboard can turn
+them back on. Preparation writes them every run and fails if any value reads
+back enabled; `--metadata` records each key plus `input_assist: "off"`.
+Password AutoFill is also disabled (`com.apple.WebUI` `AutoFillPasswords`), so
+the "Passwords" overlay does not cover a secure field mid-test. Autocorrect and
+prediction are the settings that actually rewrite keystrokes; disabling them
+removes a failure class that retries cannot fix, because the field reports the
+substituted text correctly.
+
+`typeTextWithPacing` is still available for callers that need per-character
+verification. Its budget is 15 s per character (`timeoutPerCharacter`), polled
+every 0.25 s; the first read is immediate, so text that already matches never
+waits. This replaces an earlier 2 s predicate expectation that could expire on
+slow CI simulators before the first value read.
+
+Measured locally on the pinned iOS 27.2 simulator, five runs per test:
+
+| Test | Runs | Pass | Median | Phase 0 CI baseline |
+|---|---|---|---|---|
+| `LoginTests.testSuccessfulLogin` | 5 | 5 | 17.2 s | 27.6 s |
+| `SignupTests.testSuccessfulSignup` | 5 | 5 | 19.1 s | 27.2 s |
+| `ColdRelaunchTests.testFormsStateClearsAfterTermination` | 5 | 5 | 16.7 s | 49.8 s |
+| `WarmResumeTests.testFormsStateSurvivesHomeAndResume` | 5 | 5 | 13.3 s | 34.3 s |
+| `WarmResumeTests.testFormsStateSurvivesAppSwitcher` | 5 | 5 | 17.1 s | 34.8 s |
+
+Across 40 typed fields, 38 matched on the first whole-value attempt and two
+needed the automatic retry; none needed the paced fallback. CI baselines come
+from the Phase 0 runner, so they are directional rather than like-for-like.
+After input assistance was disabled, `LoginTests` and the `Lifecycle` plan were
+rerun three times each: 12/12 executions and 15/15 fields matched on the first
+attempt, with no retries or fallbacks.
+
+The local simulator occasionally wedges its HID service during long repeat
+sessions (`Failed to synthesize event: Timed out`, including taps outside
+typing). Shut down and boot the device, or use `--reset-simulator`, before
+rerunning; it is not a typing failure.
 
 All custom polling goes through `Wait.until` (`Support/Wait.swift`), including
 `waitForHittable`, `waitForValue`, the app lifecycle checks, and typed-prefix
@@ -227,7 +319,7 @@ verification. Presence checks use XCTest's `waitForExistence`/
 - Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
   `XCTAssertEqual` plus a message.
 - Avoid `sleep`; use `waitForExistence`, `waitForHittable`, `waitForValue`, or
-  `typeTextWithPacing`. Value/state waits are built on `Wait.until`.
+  `typeTextVerified`. Value/state waits are built on `Wait.until`.
 - Tests relaunch the app in `setUpWithError` and terminate it in
   `tearDownWithError`. `continueAfterFailure = false`, so the first failure
   stops the test and captures a screenshot + hierarchy attachment.
@@ -365,9 +457,10 @@ dispatch, and a weekly schedule (the runtime canary). It:
 1. records runner CPU, disk, and Xcode version to `build/test-results/runner.txt`
    so slow-runner variance is visible in the artifact,
 2. resolves the pinned simulator from `ci/simulator.json` and, in the same
-   `Prepare simulator` step, disables password AutoFill, then downloads,
-   checksum-verifies, extracts, and installs WDIO v2.2.0 while the simulator
-   boots. AutoFill is written to the simulator's preference file before boot,
+   `Prepare simulator` step, disables password AutoFill, pins an en-US locale
+   and QWERTY keyboard with input assistance (autocorrect, prediction, smart
+   punctuation) off, then downloads, checksum-verifies, extracts, and installs
+   WDIO v2.2.0 while the simulator boots. Preferences are written before boot,
    and the install retries until the device accepts it, so neither the first
    cold `simctl spawn` nor the install sits on the critical path,
 3. computes a cache key from the Xcode version and build inputs, then restores
@@ -442,6 +535,11 @@ Find the values with:
 |---|---|
 | `Failed to launch ... org.wdiodemoapp` | App not installed on that simulator; repeat setup step 4 |
 | `After typing [X], expected [X], got [X]` | Value had not settled within the per-character budget; check the attached hierarchy and CI load. Budget is now 15 s |
+| Typed text differs at the first character | Simulator keyboard is not en-US; re-run `scripts/prepare-simulator.py` or reboot after pinning, and check the `typing` block in the metadata |
+| Typed words come back corrected, capitalized, or with curly quotes | Input assistance was re-enabled (often by installing a keyboard); check `input_assist` in the metadata and re-run `scripts/prepare-simulator.py` |
+| A "Passwords" / AutoFill sheet covers the secure field | `AutoFillPasswords` was reset; re-run `scripts/prepare-simulator.py`, which writes it before boot and verifies it |
+| `[typing] keyboard-missing` | The software keyboard never appeared; confirm the simulator does not have a hardware keyboard forced on, then rerun with `--reset-simulator` |
+| `Failed to synthesize event: Timed out` | The simulator's HID service is wedged; shut down and boot the device (or use `--reset-simulator`) before rerunning |
 | `Missing tab: ...` or screen never appears | App version changed labels/identifiers; verify v2.2.0 and update the screen object |
 | `Unable to find a destination` | Default `iPhone 16 Pro, OS=18.2` not installed; pass `DESTINATION=` |
 | Parallel run fails to launch the app | Simulator clones do not have the app installed; keep `PARALLEL=NO` or provision clones |

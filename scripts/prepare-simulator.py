@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import plistlib
 import re
 import shutil
 import subprocess
@@ -183,13 +184,29 @@ def ensure_booted(device: Device, already_booted: bool) -> None:
     run(["xcrun", "simctl", "boot", device.udid], timeout=300)
 
 
-def autofill_plist(udid: str) -> Path:
+def preferences_dir(udid: str) -> Path:
     return (
         Path.home()
         / "Library/Developer/CoreSimulator/Devices"
         / udid
-        / "data/Library/Preferences/com.apple.WebUI.plist"
+        / "data/Library/Preferences"
     )
+
+
+def autofill_plist(udid: str) -> Path:
+    return preferences_dir(udid) / "com.apple.WebUI.plist"
+
+
+def global_preferences_plist(udid: str) -> Path:
+    return preferences_dir(udid) / ".GlobalPreferences.plist"
+
+
+def keyboard_preferences_plist(udid: str) -> Path:
+    return preferences_dir(udid) / "com.apple.keyboard.preferences.plist"
+
+
+def predictive_preferences_plist(udid: str) -> Path:
+    return preferences_dir(udid) / "com.apple.keyboard.predictive.plist"
 
 
 def plist_bool(path: Path, key: str) -> str | None:
@@ -260,6 +277,252 @@ def configure_autofill_live(udid: str) -> None:
     value = read_live_autofill(udid)
     if value != "0":
         raise SystemExit(f"error: AutoFillPasswords is {value!r}, expected '0'")
+
+
+def plist_buddy(path: Path, command: str) -> None:
+    subprocess.run(
+        ["/usr/libexec/PlistBuddy", "-c", command, str(path)],
+        text=True,
+        capture_output=True,
+    )
+
+
+def ensure_plist(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        run(["plutil", "-create", "xml1", str(path)], timeout=60)
+
+
+def plist_set_string(path: Path, key: str, value: str) -> None:
+    plist_buddy(path, f"Delete :{key}")
+    plist_buddy(path, f"Add :{key} string {value}")
+
+
+def plist_set_array(path: Path, key: str, values: list[str]) -> None:
+    plist_buddy(path, f"Delete :{key}")
+    plist_buddy(path, f"Add :{key} array")
+    for index, value in enumerate(values):
+        plist_buddy(path, f"Add :{key}:{index} string {value}")
+
+
+def plist_json(path: Path, key: str) -> object | None:
+    result = subprocess.run(
+        ["plutil", "-extract", key, "json", "-o", "-", str(path)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+EN_US_KEYBOARD = "en_US@sw=QWERTY;hw=Automatic"
+
+KEYBOARD_PREFERENCES_DOMAIN = "com.apple.keyboard.preferences"
+KEYBOARD_PREDICTIVE_DOMAIN = "com.apple.keyboard.predictive"
+
+# Input assistance rewrites what is typed instead of storing it verbatim:
+# autocorrect can replace a word, smart punctuation can swap quotes, and the
+# prediction bar can swallow the first tap. They are per-layout settings, so a
+# new keyboard can re-enable them; every run pins them back off.
+INPUT_ASSIST_KEYBOARD_KEYS = (
+    "KeyboardAutocorrection",
+    "KeyboardAutocapitalization",
+    "KeyboardCheckSpelling",
+    "KeyboardPeriodShortcut",
+    "KeyboardSmartPunctuation",
+    "KeyboardMathExpressionCompletion",
+    "HWKeyboardAutocorrection",
+    "HWKeyboardAutocapitalization",
+)
+INPUT_ASSIST_PREDICTIVE_KEYS = (
+    "KeyboardPrediction",
+    "KeyboardInlineCompletion",
+)
+INPUT_ASSIST_KEYS = INPUT_ASSIST_KEYBOARD_KEYS + INPUT_ASSIST_PREDICTIVE_KEYS
+
+
+def plist_set_bool(path: Path, key: str, value: bool) -> None:
+    plist_buddy(path, f"Delete :{key}")
+    plist_buddy(path, f"Add :{key} bool {'true' if value else 'false'}")
+
+
+def read_input_assist_plists(udid: str) -> dict[str, str]:
+    keyboard_path = keyboard_preferences_plist(udid)
+    predictive_path = predictive_preferences_plist(udid)
+    values: dict[str, str] = {}
+    for key in INPUT_ASSIST_KEYBOARD_KEYS:
+        values[key] = plist_bool(keyboard_path, key) or ""
+    for key in INPUT_ASSIST_PREDICTIVE_KEYS:
+        values[key] = plist_bool(predictive_path, key) or ""
+    return values
+
+
+def input_assist_disabled(values: dict[str, str]) -> bool:
+    return all(values.get(key) == "false" for key in INPUT_ASSIST_KEYS)
+
+
+def configure_typing_preboot(device: Device) -> None:
+    """Pin an en-US keyboard and locale before boot.
+
+    UI text entry is layout-sensitive: a Vietnamese or AZERTY keyboard can
+    transform or drop characters, which shows up as intermittent typing
+    failures. Like the AutoFill preference, these files are written while the
+    device is shut down so the values are in place when the keyboard service
+    starts.
+    """
+    globals_path = global_preferences_plist(device.udid)
+    keyboard_path = keyboard_preferences_plist(device.udid)
+    predictive_path = predictive_preferences_plist(device.udid)
+    ensure_plist(globals_path)
+    ensure_plist(keyboard_path)
+    ensure_plist(predictive_path)
+
+    plist_set_string(globals_path, "AppleLocale", "en_US")
+    plist_set_string(globals_path, "AKLastLocale", "en_US")
+    plist_set_array(globals_path, "AppleLanguages", ["en-US"])
+    plist_set_array(globals_path, "ApplePasscodeKeyboards", ["en_US"])
+    plist_set_array(keyboard_path, "KeyboardsCurrentAndNext", [EN_US_KEYBOARD])
+    plist_buddy(keyboard_path, "Delete :DictationLanguagesEnabled")
+    plist_buddy(keyboard_path, "Add :DictationLanguagesEnabled dict")
+    plist_buddy(keyboard_path, "Add :DictationLanguagesEnabled:en_US bool true")
+    for key in INPUT_ASSIST_KEYBOARD_KEYS:
+        plist_set_bool(keyboard_path, key, False)
+    for key in INPUT_ASSIST_PREDICTIVE_KEYS:
+        plist_set_bool(predictive_path, key, False)
+
+    locale = plist_bool(globals_path, "AppleLocale")
+    languages = plist_json(globals_path, "AppleLanguages")
+    keyboards = plist_json(keyboard_path, "KeyboardsCurrentAndNext")
+    assist = read_input_assist_plists(device.udid)
+    if (
+        locale != "en_US"
+        or languages != ["en-US"]
+        or keyboards != [EN_US_KEYBOARD]
+    ):
+        raise SystemExit(
+            "error: could not pin the en-US keyboard before boot "
+            f"(locale={locale!r}, languages={languages!r}, keyboards={keyboards!r})"
+        )
+    if not input_assist_disabled(assist):
+        enabled = sorted(key for key, value in assist.items() if value != "false")
+        raise SystemExit(
+            "error: could not disable input assistance before boot "
+            f"(still enabled: {', '.join(enabled)})"
+        )
+    log("typing environment pinned to en-US before boot (input assistance off)")
+
+
+def read_typing_plists(udid: str) -> dict[str, str]:
+    """Read the pinned values from disk; this is fast and survives a slow boot."""
+    languages = plist_json(global_preferences_plist(udid), "AppleLanguages")
+    keyboards = plist_json(keyboard_preferences_plist(udid), "KeyboardsCurrentAndNext")
+    environment = {
+        "locale": plist_bool(global_preferences_plist(udid), "AppleLocale") or "",
+        "languages": " ".join(languages) if isinstance(languages, list) else "",
+        "keyboards": " ".join(keyboards) if isinstance(keyboards, list) else "",
+    }
+    environment.update(read_input_assist_plists(udid))
+    return environment
+
+
+def typing_environment_ok(environment: dict[str, str]) -> bool:
+    keyboards = environment.get("keyboards", "")
+    return (
+        "en_US" in keyboards
+        and "Telex" not in keyboards
+        and input_assist_disabled(environment)
+    )
+
+
+def export_defaults(udid: str, domain: str) -> dict[str, object]:
+    """Read a booted simulator's preference domain without a shell.
+
+    ``simctl spawn ... /bin/sh -c`` aborts inside this runtime, and the shell
+    has no ``tr``, so the values are exported as a plist and parsed instead.
+    """
+    result = subprocess.run(
+        ["xcrun", "simctl", "spawn", udid, "defaults", "export", domain, "-"],
+        text=True,
+        capture_output=True,
+        timeout=300,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return {}
+    try:
+        value = plistlib.loads(result.stdout.encode())
+    except plistlib.InvalidFileException:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def bool_text(value: object) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return ""
+
+
+def read_typing_environment(udid: str) -> dict[str, str]:
+    try:
+        globals_ = export_defaults(udid, "NSGlobalDomain")
+        keyboard = export_defaults(udid, KEYBOARD_PREFERENCES_DOMAIN)
+        predictive = export_defaults(udid, KEYBOARD_PREDICTIVE_DOMAIN)
+    except subprocess.TimeoutExpired:
+        log("warning: timed out reading the simulator keyboard preferences")
+        return {}
+
+    languages = globals_.get("AppleLanguages") or []
+    keyboards = keyboard.get("KeyboardsCurrentAndNext") or []
+    environment: dict[str, str] = {
+        "locale": str(globals_.get("AppleLocale") or ""),
+        "languages": " ".join(languages) if isinstance(languages, list) else "",
+        "keyboards": " ".join(keyboards) if isinstance(keyboards, list) else "",
+    }
+    for key in INPUT_ASSIST_KEYBOARD_KEYS:
+        environment[key] = bool_text(keyboard.get(key))
+    for key in INPUT_ASSIST_PREDICTIVE_KEYS:
+        environment[key] = bool_text(predictive.get(key))
+    return environment
+
+
+def configure_typing_live(udid: str) -> None:
+    commands = [
+        ["NSGlobalDomain", "AppleLocale", "-string", "en_US"],
+        ["NSGlobalDomain", "AKLastLocale", "-string", "en_US"],
+        ["NSGlobalDomain", "AppleLanguages", "-array", "en-US"],
+        ["NSGlobalDomain", "ApplePasscodeKeyboards", "-array", "en_US"],
+        [KEYBOARD_PREFERENCES_DOMAIN, "KeyboardsCurrentAndNext", "-array", EN_US_KEYBOARD],
+    ]
+    for key in INPUT_ASSIST_KEYBOARD_KEYS:
+        commands.append([KEYBOARD_PREFERENCES_DOMAIN, key, "-bool", "false"])
+    for key in INPUT_ASSIST_PREDICTIVE_KEYS:
+        commands.append([KEYBOARD_PREDICTIVE_DOMAIN, key, "-bool", "false"])
+    for command in commands:
+        run(["xcrun", "simctl", "spawn", udid, "defaults", "write", *command], timeout=300)
+
+
+def ensure_typing_environment(udid: str) -> dict[str, str]:
+    environment = read_typing_plists(udid)
+    if typing_environment_ok(environment):
+        log("typing environment verified: en-US keyboard, input assistance off")
+        return environment
+
+    log("typing environment needs repair; applying live preferences")
+    configure_typing_live(udid)
+    environment = read_typing_environment(udid)
+    if typing_environment_ok(environment):
+        log("typing environment set to en-US with input assistance off")
+    else:
+        log(
+            "warning: could not confirm an en-US keyboard with input assistance "
+            "off; reboot the simulator before running UI tests if typing fails"
+        )
+    return environment
 
 
 def download_app(destination: Path) -> None:
@@ -418,6 +681,7 @@ def main() -> int:
         booted_before = device.udid in booted_udids()
         if not booted_before:
             disable_autofill_preboot(device)
+            configure_typing_preboot(device)
 
         app = start_app_prep(workdir)
 
@@ -437,6 +701,15 @@ def main() -> int:
                 log("preboot AutoFill value was not preserved; falling back")
                 configure_autofill_live(device.udid)
         log(f"AutoFill verified in {time.monotonic() - autofill_started:.1f}s")
+
+        typing_started = time.monotonic()
+        typing = ensure_typing_environment(device.udid)
+        typing["input_assist"] = "off" if input_assist_disabled(typing) else "on"
+        log(f"typing environment checked in {time.monotonic() - typing_started:.1f}s")
+        if args.metadata:
+            metadata = json.loads(args.metadata.read_text())
+            metadata["typing"] = typing
+            args.metadata.write_text(json.dumps(metadata, indent=2) + "\n")
 
         install.result()
         log(
