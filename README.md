@@ -216,8 +216,9 @@ job per test class. Each shard downloads the shared `.xctestrun`/products,
 boots and installs on its own simulator, and runs only its class. The final
 `ui-tests` job merges every `.xcresult` into one report. The App Switcher test
 stays inside the `WarmResumeTests` shard, so no other class shares its
-simulator. A manual `mode: parallel` dispatch runs the single-runner worker
-experiment instead of the shard matrix.
+simulator. A manual dispatch with `mode: parallel` runs the single-runner
+worker experiment instead of the shard matrix; that mode also accepts
+`workers` (2 or 3) and `skip_app_switcher`.
 
 To run a device matrix, invoke the runner sequentially per prepared simulator:
 

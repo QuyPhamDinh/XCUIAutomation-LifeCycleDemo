@@ -235,12 +235,14 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: xcresult-${{ matrix.class }}
-          path: build/test-results/${{ matrix.class }}.xcresult
+          # Match the bundle with a wildcard: uploading the directory itself
+          # would store only its contents and lose the .xcresult root.
+          path: build/test-results/*.xcresult
           if-no-files-found: warn
           retention-days: 7
 
   parallel:
-    name: Parallel experiment (${{ inputs.workers || '2' }} workers)
+    name: Parallel experiment
     needs: build
     if: ${{ inputs.mode == 'parallel' && needs.build.result == 'success' }}
     runs-on: xcode-27
@@ -285,6 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/test-results
+          echo "workers: ${{ inputs.workers || '2' }}, skip_app_switcher: ${{ inputs.skip_app_switcher }}"
           XCTESTRUN=$(find build/DerivedData/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)
           test -n "$XCTESTRUN" || { echo 'No .xctestrun found in the build artifact' >&2; exit 1; }
           FILTER=""
@@ -305,7 +308,8 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: xcresult-parallel
-          path: build/test-results/parallel.xcresult
+          # Keep the .xcresult directory name (see the shard upload).
+          path: build/test-results/*.xcresult
           if-no-files-found: warn
           retention-days: 7
 
