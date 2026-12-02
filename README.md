@@ -147,7 +147,9 @@ make smoke     DESTINATION='platform=iOS Simulator,id=<SIMULATOR_UDID>'
 ```
 
 Useful Makefile overrides: `RESULT_DIR`, `RESULT_PATH`, `PLAN`, `PARALLEL`,
-`WORKERS`, `RETRY`. Set `RETRY=YES` to retry failing tests once
+`WORKERS`, `RETRY`. `make parallel WORKERS=2` enables Xcode's clone-based
+parallel test workers; prepare the base simulator (and install the app) first.
+Set `RETRY=YES` to retry failing tests once
 (`-retry-tests-on-failure -test-iterations 2`) when investigating flakes.
 
 Each run writes a uniquely named `.xcresult` under `build/test-results`,
@@ -190,11 +192,33 @@ so slow tests stay visible without failing the run. Pass `--budget 0` to
 disable the check. `--steps <dir>` adds CI step timings from `*.timing` files
 (`<start-epoch> <end-epoch>`) to the markdown and JSON report.
 
-Parallel testing defaults to `NO`. `All.xctestplan` is marked parallelizable,
-but the current suite shares one installed app and App Switcher state, so only
-enable parallel testing after confirming the WDIO app is present on Xcode's
-simulator clones and the tests are isolated. `PARALLEL=YES WORKERS=2` is the
-supported experiment.
+### Parallel workers and sharding
+
+The decision gate for Phase 3 is test execution above roughly 40% of wall time,
+or a suite larger than about 15–20 tests. There are two levers.
+
+**Parallel workers on one simulator host.** `All.xctestplan` is marked
+parallelizable; enable it per run:
+
+```bash
+make parallel WORKERS=2 DESTINATION='platform=iOS Simulator,id=<SIMULATOR_UDID>'
+```
+
+Xcode clones the base device for each worker. The WDIO app must already be
+installed on that base device (the prepare script does it), and tests must not
+share device state. `WarmResumeTests.testFormsStateSurvivesAppSwitcher` drives
+SpringBoard; keep it in its own shard or exclude it with
+`-skip-testing:WDIODemoAutomationUITests/WarmResumeTests/testFormsStateSurvivesAppSwitcher`
+while experimenting.
+
+**Shards across CI runners.** The workflow builds once, then runs one matrix
+job per test class. Each shard downloads the shared `.xctestrun`/products,
+boots and installs on its own simulator, and runs only its class. The final
+`ui-tests` job merges every `.xcresult` into one report. The App Switcher test
+stays inside the `WarmResumeTests` shard, so no other class shares its
+simulator. A manual dispatch with `mode: parallel` runs the single-runner
+worker experiment instead of the shard matrix; that mode also accepts
+`workers` (2 or 3) and `skip_app_switcher`.
 
 To run a device matrix, invoke the runner sequentially per prepared simulator:
 
@@ -451,39 +475,48 @@ Checklist for a new test:
 
 ## GitHub Actions
 
-`.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, manual
-dispatch, and a weekly schedule (the runtime canary). It:
+`.github/workflows/ios-ui-tests.yml` runs on pull requests, pushes to `main`,
+manual dispatch, and a weekly schedule (the runtime canary). Feature branches do
+not run on both `push` and `pull_request`, so one commit starts one run. It:
 
 1. records runner CPU, disk, and Xcode version to `build/test-results/runner.txt`
    so slow-runner variance is visible in the artifact,
-2. resolves the pinned simulator from `ci/simulator.json` and, in the same
-   `Prepare simulator` step, disables password AutoFill, pins an en-US locale
-   and QWERTY keyboard with input assistance (autocorrect, prediction, smart
-   punctuation) off, then downloads, checksum-verifies, extracts, and installs
-   WDIO v2.2.0 while the simulator boots. Preferences are written before boot,
-   and the install retries until the device accepts it, so neither the first
-   cold `simctl spawn` nor the install sits on the critical path,
-3. computes a cache key from the Xcode version and build inputs, then restores
-   `build/DerivedData` from the Actions cache,
-4. builds the test bundle with `build-for-testing` only on a cache miss,
-5. runs the `All` plan from the cached `.xctestrun` with
-   `test-without-building`, serially (`-parallel-testing-enabled NO`), retrying
-   each failing test once (`-retry-tests-on-failure -test-iterations 2`),
-6. summarizes the `.xcresult` with `scripts/test-report.py`, writes per-test
-   durations, the flake rate, CI step timings, and over-budget warnings to the
-   workflow summary, and saves `report.md`/`report.json` next to the result
-   bundle,
-7. uploads `build/test-results/` as `ios-ui-test-results` (14 days, also on
-   failure),
-8. removes temporary download/build directories after the artifact upload.
-   The simulator itself is left to the runner teardown; an explicit
-   `simctl shutdown` proved slower than teardown on the hosted runner.
+2. `build` selects the pinned simulator without booting (`--no-boot`), uses its
+   runtime in the cache key, restores `build/DerivedData`, and builds for a
+   generic simulator only on a cache miss. It uploads the `.xctestrun` and test
+   products as one tarball, so every shard reuses a single build,
+3. `shard` fans out one matrix job per test class (`LoginTests`, `SignupTests`,
+   `ColdRelaunchTests`, `WarmResumeTests`). Each job boots its own simulator,
+   disables password AutoFill, pins an en-US locale and QWERTY keyboard with
+   input assistance off, installs WDIO v2.2.0, extracts the shared build, and
+   runs `test-without-building -only-testing:WDIODemoAutomationUITests/<class>`
+   with `-parallel-testing-enabled NO` and one retry on failure. One simulator
+   per class keeps SpringBoard state out of the App Switcher test,
+4. `ui-tests` downloads every shard `.xcresult`, summarizes them together with
+   `scripts/test-report.py --result 'artifacts/**/*.xcresult'`, writes per-test
+   durations, the flake rate, and over-budget warnings to the workflow summary,
+   uploads `ios-ui-test-results`, and fails if the build or any shard failed.
+   This job is the stable `ui-tests` status check,
+5. a dispatch-only `parallel` mode builds the same products and runs the `All`
+   plan on one runner with `-parallel-testing-enabled YES
+   -maximum-parallel-testing-workers 2` (or 3), optionally skipping the App
+   Switcher test.
 
-Build and run are separate steps so their timings are visible. Each measured
-step writes a `<start> <end>` epoch pair to `build/test-results/steps/*.timing`;
-`test-report.py --steps` turns those into the step table, giving every run a
-comparable baseline in `report.json`. A cache hit skips the build step, so its
-timing is absent from that run's table.
+Build and shard timings are visible per job. The build writes
+`build/test-results/steps/build-for-testing.timing`, and the report includes it;
+a cache hit skips the build step, so its timing is absent from that run's table.
+Shard jobs run concurrently, so their durations stay in the job list instead of
+being summed into one number; wall time is the slowest shard, not the sum.
+
+Measured on the pinned runner class (3-core M1, Dec 2026): a cached serial run
+spent 3m54s preparing the simulator and 4m42s testing, 11m15s total. A
+four-shard run with a cached build and all shards starting together took 9m11s
+(build 16s, slowest shard 8m36s, report 12s), while each shard spent 4-6m in
+`Prepare simulator` under four-way contention. When GitHub queued the shards,
+the same workflow took 19m, so the matrix is sensitive to runner availability.
+Every shard pays its own simulator boot and app install; the matrix pays off
+when that cost is amortized (a prebuilt simulator state or a larger runner) or
+the suite grows. Re-measure before assuming a specific shard count is faster.
 
 ### Simulator pin
 
@@ -540,6 +573,8 @@ Find the values with:
 | A "Passwords" / AutoFill sheet covers the secure field | `AutoFillPasswords` was reset; re-run `scripts/prepare-simulator.py`, which writes it before boot and verifies it |
 | `[typing] keyboard-missing` | The software keyboard never appeared; confirm the simulator does not have a hardware keyboard forced on, then rerun with `--reset-simulator` |
 | `Failed to synthesize event: Timed out` | The simulator's HID service is wedged; shut down and boot the device (or use `--reset-simulator`) before rerunning |
+| Parallel worker cannot launch `org.wdiodemoapp` | The clone was made before the app was installed; prepare the base simulator first (the shard jobs do this), then rerun |
+| App Switcher flakes only with parallel workers | SpringBoard state is shared on that worker; run `WarmResumeTests` in its own shard or skip that test in the experiment |
 | `Missing tab: ...` or screen never appears | App version changed labels/identifiers; verify v2.2.0 and update the screen object |
 | `Unable to find a destination` | Default `iPhone 16 Pro, OS=18.2` not installed; pass `DESTINATION=` |
 | Parallel run fails to launch the app | Simulator clones do not have the app installed; keep `PARALLEL=NO` or provision clones |
