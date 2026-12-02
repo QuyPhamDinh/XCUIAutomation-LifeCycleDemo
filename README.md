@@ -509,14 +509,14 @@ Shard jobs run concurrently, so their durations stay in the job list instead of
 being summed into one number; wall time is the slowest shard, not the sum.
 
 Measured on the pinned runner class (3-core M1, Dec 2026): a cached serial run
-spent 3m54s preparing the simulator and 4m42s testing, 11m15s total. The
-four-shard run took 10m19s of wall time when all shards started together, with
-each shard spending 4-6m in `Prepare simulator` under four-way contention.
-When GitHub queued the shards, the same workflow took 19m, so the matrix is
-sensitive to runner availability. Every shard pays its own simulator boot and
-app install; the matrix pays off when that cost is amortized (a prebuilt
-simulator state or a larger runner) or the suite grows. Re-measure before
-assuming a specific shard count is faster.
+spent 3m54s preparing the simulator and 4m42s testing, 11m15s total. A
+four-shard run with a cached build and all shards starting together took 9m11s
+(build 16s, slowest shard 8m36s, report 12s), while each shard spent 4-6m in
+`Prepare simulator` under four-way contention. When GitHub queued the shards,
+the same workflow took 19m, so the matrix is sensitive to runner availability.
+Every shard pays its own simulator boot and app install; the matrix pays off
+when that cost is amortized (a prebuilt simulator state or a larger runner) or
+the suite grows. Re-measure before assuming a specific shard count is faster.
 
 ### Simulator pin
 
