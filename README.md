@@ -288,6 +288,9 @@ Measured locally on the pinned iOS 27.2 simulator, five runs per test:
 Across 40 typed fields, 38 matched on the first whole-value attempt and two
 needed the automatic retry; none needed the paced fallback. CI baselines come
 from the Phase 0 runner, so they are directional rather than like-for-like.
+After input assistance was disabled, `LoginTests` and the `Lifecycle` plan were
+rerun three times each: 12/12 executions and 15/15 fields matched on the first
+attempt, with no retries or fallbacks.
 
 The local simulator occasionally wedges its HID service during long repeat
 sessions (`Failed to synthesize event: Timed out`, including taps outside
