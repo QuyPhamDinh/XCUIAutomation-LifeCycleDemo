@@ -23,14 +23,12 @@ struct FormsScreen: Screen {
 
     @discardableResult
     func enter(_ text: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard input.tapWhenReady(file: file, line: line) else { return false }
-        input.typeText(text)
-        return true
+        input.typeTextVerified(text, in: app, file: file, line: line)
     }
 
     @discardableResult
     func fillDraft(_ text: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard input.typeTextWithPacing(text, file: file, line: line) else { return false }
+        guard input.typeTextVerified(text, in: app, file: file, line: line) else { return false }
         return setSwitch(true, file: file, line: line)
     }
 

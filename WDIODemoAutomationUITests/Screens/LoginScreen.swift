@@ -53,9 +53,8 @@ struct LoginScreen: Screen {
         guard element(Identifier.signupContainer).tapWhenReady(file: file, line: line) else { return false }
         guard enterCredentials(email: email, password: password, file: file, line: line) else { return false }
         let repeatPassword = app.secureTextFields[Identifier.repeatPassword]
-        guard repeatPassword.tapWhenReady(file: file, line: line) else { return false }
         if !confirm.isEmpty {
-            repeatPassword.typeText(confirm)
+            guard repeatPassword.typeTextVerified(confirm, in: app, file: file, line: line) else { return false }
         }
         return element(Identifier.signupButton).scrollToAndTap(
             in: screen,
@@ -68,13 +67,11 @@ struct LoginScreen: Screen {
     private func enterCredentials(email: String, password: String, file: StaticString, line: UInt) -> Bool {
         let emailField = app.textFields[Identifier.email]
         let passwordField = app.secureTextFields[Identifier.password]
-        guard emailField.tapWhenReady(file: file, line: line) else { return false }
         if !email.isEmpty {
-            emailField.typeText(email)
+            guard emailField.typeTextVerified(email, in: app, file: file, line: line) else { return false }
         }
-        guard passwordField.tapWhenReady(file: file, line: line) else { return false }
         if !password.isEmpty {
-            passwordField.typeText(password)
+            guard passwordField.typeTextVerified(password, in: app, file: file, line: line) else { return false }
         }
         return true
     }
