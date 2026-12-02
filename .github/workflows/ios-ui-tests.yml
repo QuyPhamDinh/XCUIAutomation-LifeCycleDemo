@@ -1,7 +1,10 @@
 name: iOS UI tests
 
 on:
+  # Feature branches run once, via pull_request. Without this, every push
+  # started a second full run that competed for the same macOS runners.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:

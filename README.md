@@ -475,8 +475,9 @@ Checklist for a new test:
 
 ## GitHub Actions
 
-`.github/workflows/ios-ui-tests.yml` runs on pushes, pull requests, manual
-dispatch, and a weekly schedule (the runtime canary). It:
+`.github/workflows/ios-ui-tests.yml` runs on pull requests, pushes to `main`,
+manual dispatch, and a weekly schedule (the runtime canary). Feature branches do
+not run on both `push` and `pull_request`, so one commit starts one run. It:
 
 1. records runner CPU, disk, and Xcode version to `build/test-results/runner.txt`
    so slow-runner variance is visible in the artifact,
@@ -506,6 +507,16 @@ Build and shard timings are visible per job. The build writes
 a cache hit skips the build step, so its timing is absent from that run's table.
 Shard jobs run concurrently, so their durations stay in the job list instead of
 being summed into one number; wall time is the slowest shard, not the sum.
+
+Measured on the pinned runner class (3-core M1, Dec 2026): a cached serial run
+spent 3m54s preparing the simulator and 4m42s testing, 11m15s total. The
+four-shard run took 10m19s of wall time when all shards started together, with
+each shard spending 4-6m in `Prepare simulator` under four-way contention.
+When GitHub queued the shards, the same workflow took 19m, so the matrix is
+sensitive to runner availability. Every shard pays its own simulator boot and
+app install; the matrix pays off when that cost is amortized (a prebuilt
+simulator state or a larger runner) or the suite grows. Re-measure before
+assuming a specific shard count is faster.
 
 ### Simulator pin
 
