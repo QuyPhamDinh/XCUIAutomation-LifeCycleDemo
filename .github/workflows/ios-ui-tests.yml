@@ -9,6 +9,24 @@ on:
         description: Use the newest installed iOS runtime (canary)
         type: boolean
         default: false
+      mode:
+        description: Shard across runners or run the single-runner parallel experiment
+        type: choice
+        options:
+          - sharded
+          - parallel
+        default: sharded
+      workers:
+        description: Parallel workers for the single-runner experiment
+        type: choice
+        options:
+          - "2"
+          - "3"
+        default: "2"
+      skip_app_switcher:
+        description: Skip the App Switcher test in the parallel experiment
+        type: boolean
+        default: false
   schedule:
     # Weekly canary: prove the newest runtime works before bumping the pin.
     - cron: "0 6 * * 1"
@@ -16,22 +34,26 @@ on:
 permissions:
   contents: read
 
+env:
+  PROJECT: WDIODemoAutomation.xcodeproj
+  SCHEME: WDIODemoAutomation
+  TEST_BUNDLE: WDIODemoAutomationUITests
+
 jobs:
-  ui-tests:
+  build:
+    name: Build for testing
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Prepare results directory
-        run: mkdir -p build/test-results/steps
-
       - name: Record runner info
         id: runner
         shell: bash
         run: |
           set -uo pipefail
+          mkdir -p build/test-results/steps
           start=$(date +%s)
           dd if=/dev/zero of="$RUNNER_TEMP/diskcheck" bs=1048576 count=100 2>/dev/null || true
           elapsed=$(( $(date +%s) - start ))
@@ -46,24 +68,20 @@ jobs:
             echo "disk-write-100MB-seconds: $elapsed"
           } | tee build/test-results/runner.txt
 
-      - name: Prepare simulator
+      - name: Select simulator
         id: simulator
         shell: bash
         env:
           USE_LATEST_RUNTIME: ${{ github.event_name == 'schedule' || inputs.latest_runtime }}
         run: |
           set -euo pipefail
-          start=$(date +%s)
-          trap 'echo "$start $(date +%s)" > build/test-results/steps/prepare-simulator.timing' EXIT
           if [ "$USE_LATEST_RUNTIME" = "true" ]; then
-            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --metadata build/simulator.json)
+            python3 scripts/prepare-simulator.py --latest --no-boot --metadata build/simulator.json >/dev/null
           else
-            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --metadata build/simulator.json)
+            python3 scripts/prepare-simulator.py --no-boot --metadata build/simulator.json >/dev/null
           fi
-          echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
           echo "runtime=$(jq -r .runtime_id build/simulator.json)" >> "$GITHUB_OUTPUT"
-          echo "typing=$(jq -c '.typing | {locale, languages, keyboards, input_assist}' build/simulator.json)" >> "$GITHUB_OUTPUT"
-          echo "Typing environment: $(jq -c '.typing | {locale, languages, keyboards, input_assist}' build/simulator.json)"
+          echo "Simulator: $(jq -c '{device,runtime}' build/simulator.json)"
 
       - name: Compute build cache key
         id: build-cache
@@ -72,7 +90,10 @@ jobs:
           set -euo pipefail
           xcode_version="${{ steps.runner.outputs.xcode_version }}"
           simulator_runtime=$(printf '%s' "${{ steps.simulator.outputs.runtime }}" | tr -cd 'A-Za-z0-9._-')
-          prefix="derived-data-${xcode_version}-${simulator_runtime}-"
+          # "generic" is part of the key: products built against a concrete
+          # device are not interchangeable with the shard build, and an old
+          # device-specific cache must not satisfy this key.
+          prefix="derived-data-generic-${xcode_version}-${simulator_runtime}-"
           # Hash tracked blobs rather than walking the workspace: build output
           # must not leak into the key, and hashFiles has cost a minute here.
           start=$(date +%s)
@@ -99,18 +120,17 @@ jobs:
       - name: Build for testing
         if: steps.build-cache-restore.outputs.cache-hit != 'true'
         shell: bash
-        env:
-          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
           set -euo pipefail
           start=$(date +%s)
           trap 'echo "$start $(date +%s)" > build/test-results/steps/build-for-testing.timing' EXIT
           xcodebuild build-for-testing \
-            -project WDIODemoAutomation.xcodeproj \
-            -scheme WDIODemoAutomation \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
             -testPlan All \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build/DerivedData
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            ARCHS="$(uname -m)"
 
       - name: Save build cache
         if: steps.build-cache-restore.outputs.cache-hit != 'true'
@@ -120,35 +140,216 @@ jobs:
           path: build/DerivedData
           key: ${{ steps.build-cache.outputs.key }}
 
-      - name: Run UI tests
+      - name: Package build products
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCTESTRUN=$(find build/DerivedData/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)
+          test -n "$XCTESTRUN" || { echo 'No .xctestrun found; the build cache may be incomplete' >&2; exit 1; }
+          tar -C build/DerivedData -czf build/ui-test-build.tar.gz Build/Products
+          ls -lh build/ui-test-build.tar.gz
+
+      - name: Upload build products
+        uses: actions/upload-artifact@v6
+        with:
+          name: ui-test-build
+          path: build/ui-test-build.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build timings
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-timings
+          path: build/test-results
+          if-no-files-found: warn
+          retention-days: 7
+
+  shard:
+    name: Shard ${{ matrix.class }}
+    needs: build
+    if: ${{ inputs.mode != 'parallel' && needs.build.result == 'success' }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        class:
+          - LoginTests
+          - SignupTests
+          - ColdRelaunchTests
+          - WarmResumeTests
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download build products
+        uses: actions/download-artifact@v6
+        with:
+          name: ui-test-build
+          path: build
+
+      - name: Extract build products
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/DerivedData
+          tar -xzf build/ui-test-build.tar.gz -C build/DerivedData
+
+      - name: Prepare simulator
+        id: simulator
+        shell: bash
+        env:
+          USE_LATEST_RUNTIME: ${{ github.event_name == 'schedule' || inputs.latest_runtime }}
+        run: |
+          set -euo pipefail
+          if [ "$USE_LATEST_RUNTIME" = "true" ]; then
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --metadata build/simulator.json)
+          else
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --metadata build/simulator.json)
+          fi
+          echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
+          echo "Typing environment: $(jq -c '.typing | {locale, languages, keyboards, input_assist}' build/simulator.json)"
+          xcrun simctl get_app_container "$SIMULATOR_UDID" org.wdiodemoapp app >/dev/null
+
+      - name: Run ${{ matrix.class }}
         shell: bash
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
           set -euo pipefail
-          start=$(date +%s)
-          trap 'echo "$start $(date +%s)" > build/test-results/steps/run-tests.timing' EXIT
+          mkdir -p build/test-results
           XCTESTRUN=$(find build/DerivedData/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)
-          test -n "$XCTESTRUN" || { echo 'No .xctestrun found; the build cache may be incomplete' >&2; exit 1; }
+          test -n "$XCTESTRUN" || { echo 'No .xctestrun found in the build artifact' >&2; exit 1; }
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -parallel-testing-enabled NO \
+            -only-testing:"$TEST_BUNDLE/${{ matrix.class }}" \
             -retry-tests-on-failure -test-iterations 2 \
-            -resultBundlePath build/test-results/ci.xcresult
+            -resultBundlePath "build/test-results/${{ matrix.class }}.xcresult"
 
-      - name: Summarize test results
+      - name: Upload ${{ matrix.class }} result
         if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: xcresult-${{ matrix.class }}
+          path: build/test-results/${{ matrix.class }}.xcresult
+          if-no-files-found: warn
+          retention-days: 7
+
+  parallel:
+    name: Parallel experiment (${{ inputs.workers || '2' }} workers)
+    needs: build
+    if: ${{ inputs.mode == 'parallel' && needs.build.result == 'success' }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download build products
+        uses: actions/download-artifact@v6
+        with:
+          name: ui-test-build
+          path: build
+
+      - name: Extract build products
         shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p build/DerivedData
+          tar -xzf build/ui-test-build.tar.gz -C build/DerivedData
+
+      - name: Prepare simulator
+        id: simulator
+        shell: bash
+        env:
+          USE_LATEST_RUNTIME: ${{ github.event_name == 'schedule' || inputs.latest_runtime }}
+        run: |
+          set -euo pipefail
+          if [ "$USE_LATEST_RUNTIME" = "true" ]; then
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --metadata build/simulator.json)
+          else
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --metadata build/simulator.json)
+          fi
+          echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
+          echo "Typing environment: $(jq -c '.typing | {locale, languages, keyboards, input_assist}' build/simulator.json)"
+          xcrun simctl get_app_container "$SIMULATOR_UDID" org.wdiodemoapp app >/dev/null
+
+      - name: Run tests with parallel workers
+        shell: bash
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/test-results
+          XCTESTRUN=$(find build/DerivedData/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)
+          test -n "$XCTESTRUN" || { echo 'No .xctestrun found in the build artifact' >&2; exit 1; }
+          FILTER=""
+          if [ "${{ inputs.skip_app_switcher }}" = "true" ]; then
+            FILTER="-skip-testing:$TEST_BUNDLE/WarmResumeTests/testFormsStateSurvivesAppSwitcher"
+          fi
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -parallel-testing-enabled YES \
+            -maximum-parallel-testing-workers "${{ inputs.workers || '2' }}" \
+            $FILTER \
+            -retry-tests-on-failure -test-iterations 2 \
+            -resultBundlePath build/test-results/parallel.xcresult
+
+      - name: Upload parallel result
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: xcresult-parallel
+          path: build/test-results/parallel.xcresult
+          if-no-files-found: warn
+          retention-days: 7
+
+  ui-tests:
+    name: ui-tests
+    needs:
+      - build
+      - shard
+      - parallel
+    if: always()
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download shard results
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          pattern: xcresult-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Download build timings
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          name: build-timings
+          path: build-info
+
+      - name: Summarize test results
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/test-results
           python3 scripts/test-report.py \
-            --result 'build/test-results/*.xcresult' \
-            --steps build/test-results/steps \
+            --result 'artifacts/**/*.xcresult' \
+            --steps build-info/steps \
             --budget 60 \
             --output build/test-results \
             --github-summary "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload test results
+      - name: Upload combined results
         if: always()
         uses: actions/upload-artifact@v6
         with:
@@ -157,9 +358,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Clean up
+      - name: Enforce build and shard results
         if: always()
         shell: bash
         run: |
-          rm -rf "$RUNNER_TEMP/wdio.zip" "$RUNNER_TEMP/wdio-app" "$RUNNER_TEMP/simulators.json"
-          rm -rf build/DerivedData
+          set -euo pipefail
+          echo "build=${{ needs.build.result }} shards=${{ needs.shard.result }} parallel=${{ needs.parallel.result }}"
+          for result in "${{ needs.build.result }}" "${{ needs.shard.result }}" "${{ needs.parallel.result }}"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "a required job did not succeed" >&2; exit 1 ;;
+            esac
+          done

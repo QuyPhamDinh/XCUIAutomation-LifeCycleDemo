@@ -238,7 +238,7 @@ def main() -> int:
 
     paths = []
     for pattern in args.result:
-        matches = sorted(glob.glob(pattern))
+        matches = sorted(glob.glob(pattern, recursive=True))
         if not matches:
             print(f"warning: no result bundle matches {pattern}", file=sys.stderr)
         paths.extend(Path(match) for match in matches)

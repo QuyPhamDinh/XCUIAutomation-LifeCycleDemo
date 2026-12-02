@@ -10,13 +10,18 @@ REPEAT_BUILD ?= NO
 RESULT_DIR ?= build/test-results
 RESULT_PATH ?= $(RESULT_DIR)/$(PLAN)-$(shell date +%Y%m%d-%H%M%S)-$(shell uuidgen).xcresult
 
-.PHONY: test smoke lifecycle repeat
+.PHONY: test smoke lifecycle repeat parallel
 
 test:
 	@mkdir -p "$(RESULT_DIR)"
 	xcodebuild test -project WDIODemoAutomation.xcodeproj -scheme WDIODemoAutomation \
 		-testPlan "$(PLAN)" -destination "$(DESTINATION)" \
 		-parallel-testing-enabled "$(PARALLEL)" $(if $(filter YES,$(PARALLEL)),-maximum-parallel-testing-workers $(WORKERS),) $(if $(filter YES,$(RETRY)),-retry-tests-on-failure -test-iterations 2,) -resultBundlePath "$(RESULT_PATH)"
+
+# Two-worker experiment: the app must be installed on the base device, because
+# Xcode clones it for each worker.
+parallel:
+	@$(MAKE) test PARALLEL=YES
 
 smoke:
 	@$(MAKE) test PLAN=Smoke

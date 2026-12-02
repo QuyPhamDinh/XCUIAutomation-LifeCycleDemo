@@ -652,6 +652,11 @@ def main() -> int:
         type=Path,
         help="Write the selected device metadata as JSON.",
     )
+    parser.add_argument(
+        "--no-boot",
+        action="store_true",
+        help="Select the device and write metadata without booting or installing.",
+    )
     args = parser.parse_args()
 
     pin = load_pin(args.pin) if args.pin.exists() else None
@@ -675,6 +680,11 @@ def main() -> int:
             )
             + "\n"
         )
+
+    if args.no_boot:
+        log(f"selected without booting ({device.name}, {device.runtime})")
+        print(device.udid)
+        return 0
 
     workdir = Path(tempfile.mkdtemp(prefix="wdio-simulator-"))
     try:
