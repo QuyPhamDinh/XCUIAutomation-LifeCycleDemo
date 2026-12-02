@@ -249,6 +249,26 @@ drop characters, which looks like an intermittent typing bug.
 is not en-US; `typeTextWithPacing` fails with an explicit layout hint instead of
 retrying silently.
 
+Input assistance is disabled in the same step, before boot:
+
+- autocorrection, autocapitalization, and spell checking
+  (`KeyboardAutocorrection`, `KeyboardAutocapitalization`,
+  `KeyboardCheckSpelling`),
+- smart punctuation and the double-space period shortcut
+  (`KeyboardSmartPunctuation`, `KeyboardPeriodShortcut`),
+- the prediction bar and inline completion (`KeyboardPrediction`,
+  `KeyboardInlineCompletion`),
+- the hardware-keyboard variants, so a host keyboard cannot re-enable them.
+
+These settings are per-layout, so installing or switching a keyboard can turn
+them back on. Preparation writes them every run and fails if any value reads
+back enabled; `--metadata` records each key plus `input_assist: "off"`.
+Password AutoFill is also disabled (`com.apple.WebUI` `AutoFillPasswords`), so
+the "Passwords" overlay does not cover a secure field mid-test. Autocorrect and
+prediction are the settings that actually rewrite keystrokes; disabling them
+removes a failure class that retries cannot fix, because the field reports the
+substituted text correctly.
+
 `typeTextWithPacing` is still available for callers that need per-character
 verification. Its budget is 15 s per character (`timeoutPerCharacter`), polled
 every 0.25 s; the first read is immediate, so text that already matches never
@@ -435,10 +455,11 @@ dispatch, and a weekly schedule (the runtime canary). It:
    so slow-runner variance is visible in the artifact,
 2. resolves the pinned simulator from `ci/simulator.json` and, in the same
    `Prepare simulator` step, disables password AutoFill, pins an en-US locale
-   and QWERTY keyboard, then downloads, checksum-verifies, extracts, and
-   installs WDIO v2.2.0 while the simulator boots. Preferences are written
-   before boot, and the install retries until the device accepts it, so neither
-   the first cold `simctl spawn` nor the install sits on the critical path,
+   and QWERTY keyboard with input assistance (autocorrect, prediction, smart
+   punctuation) off, then downloads, checksum-verifies, extracts, and installs
+   WDIO v2.2.0 while the simulator boots. Preferences are written before boot,
+   and the install retries until the device accepts it, so neither the first
+   cold `simctl spawn` nor the install sits on the critical path,
 3. computes a cache key from the Xcode version and build inputs, then restores
    `build/DerivedData` from the Actions cache,
 4. builds the test bundle with `build-for-testing` only on a cache miss,
@@ -512,6 +533,8 @@ Find the values with:
 | `Failed to launch ... org.wdiodemoapp` | App not installed on that simulator; repeat setup step 4 |
 | `After typing [X], expected [X], got [X]` | Value had not settled within the per-character budget; check the attached hierarchy and CI load. Budget is now 15 s |
 | Typed text differs at the first character | Simulator keyboard is not en-US; re-run `scripts/prepare-simulator.py` or reboot after pinning, and check the `typing` block in the metadata |
+| Typed words come back corrected, capitalized, or with curly quotes | Input assistance was re-enabled (often by installing a keyboard); check `input_assist` in the metadata and re-run `scripts/prepare-simulator.py` |
+| A "Passwords" / AutoFill sheet covers the secure field | `AutoFillPasswords` was reset; re-run `scripts/prepare-simulator.py`, which writes it before boot and verifies it |
 | `[typing] keyboard-missing` | The software keyboard never appeared; confirm the simulator does not have a hardware keyboard forced on, then rerun with `--reset-simulator` |
 | `Failed to synthesize event: Timed out` | The simulator's HID service is wedged; shut down and boot the device (or use `--reset-simulator`) before rerunning |
 | `Missing tab: ...` or screen never appears | App version changed labels/identifiers; verify v2.2.0 and update the screen object |

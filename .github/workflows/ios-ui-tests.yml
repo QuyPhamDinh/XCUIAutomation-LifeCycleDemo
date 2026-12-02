@@ -62,8 +62,8 @@ jobs:
           fi
           echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
           echo "runtime=$(jq -r .runtime_id build/simulator.json)" >> "$GITHUB_OUTPUT"
-          echo "typing=$(jq -c .typing build/simulator.json)" >> "$GITHUB_OUTPUT"
-          echo "Typing environment: $(jq -c .typing build/simulator.json)"
+          echo "typing=$(jq -c '{locale, languages, keyboards, input_assist}' build/simulator.json)" >> "$GITHUB_OUTPUT"
+          echo "Typing environment: $(jq -c '{locale, languages, keyboards, input_assist}' build/simulator.json)"
 
       - name: Compute build cache key
         id: build-cache
