@@ -37,6 +37,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_TEST_SECONDS = 60.0
+# Cloning a simulator costs about a minute and stresses the 3-core CI runner.
+# A two-test shard can spend that time and still hit service-hub failures, so
+# only shards with enough work use Xcode's clone-based workers.
+DEFAULT_MIN_PARALLEL_TESTS = 4
 # A test that touches SpringBoard owns the device UI. Its method body names the
 # helper it calls, so detection stays automatic as classes move around.
 SERIAL_MARKERS = ("appswitcher", "springboard")
@@ -300,6 +304,7 @@ def build_plan(
     min_shards: int,
     max_shards: int,
     workers: int,
+    min_parallel_tests: int = DEFAULT_MIN_PARALLEL_TESTS,
 ) -> dict:
     units, serial = build_units(classes, bundle, durations)
     shard_count = choose_shard_count(
@@ -309,6 +314,8 @@ def build_plan(
     for index, packed in enumerate(pack(units, shard_count), start=1):
         test_count = sum(unit.test_count for unit in packed)
         shard_workers = max(1, min(workers, test_count))
+        if test_count < min_parallel_tests:
+            shard_workers = 1
         parallel = "YES" if shard_workers > 1 else "NO"
         targets = [target for unit in packed for target in unit.targets]
         shards.append(
@@ -360,6 +367,7 @@ def build_plan(
     return {
         "bundle": bundle,
         "workers": workers,
+        "minParallelTests": min_parallel_tests,
         "targetMinutes": target_minutes,
         "requestedShards": requested,
         "shardCount": len(shards),
@@ -463,6 +471,14 @@ def main() -> int:
         default=2,
         help="Xcode parallel workers per shard (default: 2).",
     )
+    parser.add_argument(
+        "--min-parallel-tests",
+        type=int,
+        default=DEFAULT_MIN_PARALLEL_TESTS,
+        help="Only shards with at least this many test methods use parallel "
+             "workers; smaller shards run serially (default: "
+             f"{DEFAULT_MIN_PARALLEL_TESTS}).",
+    )
     parser.add_argument("--output", type=Path, help="Write the full plan as JSON.")
     parser.add_argument(
         "--classes-output",
@@ -496,6 +512,7 @@ def main() -> int:
         max(1, args.min_shards),
         max(1, args.max_shards),
         max(1, args.workers),
+        max(1, args.min_parallel_tests),
     )
 
     if args.output:

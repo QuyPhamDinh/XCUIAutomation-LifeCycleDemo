@@ -230,10 +230,15 @@ class. The build job runs `scripts/shard-plan.py`, which:
 - gives each shard several `-only-testing` targets instead of one class, and
 - pulls SpringBoard tests into a serial shard. Detection is automatic: a test
   method that mentions `AppSwitcher` or `springboard` runs with
-  `-parallel-testing-enabled NO`; everything else runs with
+  `-parallel-testing-enabled NO`; everything else is eligible for
   `-parallel-testing-enabled YES -maximum-parallel-testing-workers 2` (3 on a
   larger runner). A class with both kinds of tests is selected method-by-method,
   so the serial test does not drag its whole class out of the parallel bucket.
+  Clones are only enabled for shards with at least four test methods: on the
+  pinned 3-core runner a two-test shard spawned Clone 2, hit
+  `DTServiceHubClient` connection errors, and failed `SignupTests`, while clone
+  startup (~1 minute) outweighed the gain. Use `--shards 1` on a larger runner
+  to put the whole suite in one shard and exercise the worker path.
 
 The plan also prints a per-shard summary and writes `shard-plan.json` and
 `test-classes.json` next to the build timings. Preview a plan locally with a
@@ -530,10 +535,12 @@ not run on both `push` and `pull_request`, so one commit starts one run. It:
 3. `shard` fans out the generated matrix. Each job boots its own simulator,
    disables password AutoFill, pins an en-US locale and QWERTY keyboard with
    input assistance off, installs the prebuilt app from the artifact, extracts
-   the shared build, and runs several `-only-testing` targets. Parallel-safe
-   shards use `-parallel-testing-enabled YES
-   -maximum-parallel-testing-workers 2`; the App Switcher test runs alone in a
-   serial shard. Every test gets one retry on failure,
+   the shared build, and runs several `-only-testing` targets. Shards with at
+   least four test methods use `-parallel-testing-enabled YES
+   -maximum-parallel-testing-workers 2`; smaller shards run serially because
+   clone startup and service-hub pressure outweigh the gain. The App Switcher
+   test always runs alone in a serial shard. Every test gets one retry on
+   failure,
 4. `ui-tests` downloads every shard `.xcresult`, summarizes them together with
    `scripts/test-report.py --result 'artifacts/**/*.xcresult'`, writes per-test
    durations, the flake rate, and over-budget warnings to the workflow summary,
@@ -558,12 +565,17 @@ in `Prepare simulator` under four-way contention. When GitHub queued the shards,
 the same workflow took 19m, so the matrix is sensitive to runner availability.
 
 Phase 4 keeps one simulator per shard but removes the per-shard app download
-and extraction, balances the classes by measured duration, and lets each
-parallel-safe shard use two Xcode workers. Simulator boot and install still
-dominate a small suite; re-measure wall time and runner minutes before assuming
-a shard count is faster. A cached simulator template on a persistent runner is
-the next lever, but GitHub-hosted runners are ephemeral, so the workflow does
-not clone a golden device today.
+and extraction, balances the classes by measured duration, and lets larger
+shards use two Xcode workers. The first Phase 4 CI run (three shards) built in
+64s, passed the serial shard in 9m33s and Shard 1 in 11m49s, but Shard 2 failed
+after 21m: a two-test shard spawned Clone 2, the clone could not connect its
+service hub, and `SignupTests` failed both attempts. The report still merged all
+three bundles correctly. The planner now keeps shards with fewer than four test
+methods serial; use `--shards 1` or a larger runner to exercise the two-worker
+path. Simulator boot and install still dominate a small suite; re-measure wall
+time and runner minutes after that guard. A cached simulator template on a
+persistent runner is the next lever, but GitHub-hosted runners are ephemeral, so
+the workflow does not clone a golden device today.
 
 ### Simulator pin
 

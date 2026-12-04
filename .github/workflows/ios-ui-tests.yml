@@ -30,7 +30,7 @@ on:
           - "4"
         default: auto
       workers:
-        description: Xcode parallel workers inside each shard
+        description: Xcode parallel workers for shards with 4+ test methods
         type: choice
         options:
           - "1"
