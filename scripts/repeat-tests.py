@@ -30,11 +30,6 @@ TARGET = "WDIODemoAutomationUITests"
 DERIVED_DATA = ROOT / "build/DerivedData"
 DEFAULT_RESULTS = ROOT / "build/repeat"
 
-PLAN_FILTERS = {
-    "All": [],
-    "Smoke": ["LoginTests", "SignupTests"],
-    "Lifecycle": ["ColdRelaunchTests", "WarmResumeTests"],
-}
 TEST_CASE = re.compile(
     r"Test Case '-\[([\w.]+) (\w+)\]' (passed|failed) "
     r"\(([\d.]+) seconds\)"
@@ -44,6 +39,36 @@ TYPING = re.compile(
     r"field=(\S+) chars=(\d+) elapsed=([\d.]+)s"
 )
 TYPING_MODES = ("whole", "suffix-repair", "paced-fallback", "failed")
+
+
+def available_plans() -> dict[str, Path]:
+    """Discover test plans at the repository root."""
+    return {path.stem: path for path in sorted(ROOT.glob("*.xctestplan"))}
+
+
+def filters_for_plan(plan_path: Path) -> list[str]:
+    """Read this target's ``selectedTests`` from a test plan.
+
+    Plans without ``selectedTests`` (such as ``All.xctestplan``) return an empty
+    list and therefore run the whole suite.
+    """
+    try:
+        payload = json.loads(plan_path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(
+            f"error: could not read test plan {plan_path.name}: {error}"
+        ) from error
+    selected: list[str] = []
+    for entry in payload.get("testTargets") or []:
+        target_name = (entry.get("target") or {}).get("name")
+        if target_name and target_name != TARGET:
+            continue
+        selected.extend(
+            test
+            for test in (entry.get("selectedTests") or [])
+            if isinstance(test, str) and test
+        )
+    return selected
 
 
 def run(cmd: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess:
@@ -362,11 +387,15 @@ def main() -> int:
     if args.iterations < 1:
         raise SystemExit("error: --iterations must be at least 1")
 
-    destination = resolve_destination(args.destination)
-    if args.plan not in PLAN_FILTERS:
+    plans = available_plans()
+    if args.plan not in plans:
         raise SystemExit(
-            f"error: unknown plan {args.plan!r} (choose from {', '.join(PLAN_FILTERS)})"
+            f"error: unknown plan {args.plan!r} "
+            f"(choose from {', '.join(plans)})"
         )
+    plan_filters = filters_for_plan(plans[args.plan])
+
+    destination = resolve_destination(args.destination)
 
     xctestrun = find_xctestrun(args.xctestrun)
     if args.build or xctestrun is None:
@@ -376,7 +405,7 @@ def main() -> int:
     result_root = Path(args.result_dir) / f"{args.plan}-{stamp}"
     result_root.mkdir(parents=True, exist_ok=True)
 
-    only = normalize_filters([*PLAN_FILTERS[args.plan], *args.only_testing])
+    only = normalize_filters([*plan_filters, *args.only_testing])
     print(f"Plan: {args.plan}")
     print(f"Destination: {destination}")
     print(f"xctestrun: {xctestrun}")
