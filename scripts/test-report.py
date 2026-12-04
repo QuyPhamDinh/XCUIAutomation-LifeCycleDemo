@@ -11,12 +11,17 @@ Optionally reads CI step timings from a directory of ``*.timing`` files
 budget breach is reported, never fatal, so slow tests stay visible without
 turning the build red.
 
+``--write-durations`` writes the per-test median durations used by
+``scripts/shard-plan.py`` to balance CI shards. Retried tests contribute a
+passing attempt's duration, not the sum of the failed and retried runs.
+
 Usage:
     python3 scripts/test-report.py \
         --result 'build/test-results/*.xcresult' \
         --steps build/test-results/steps \
         --budget 60 \
         --output build/test-results \
+        --write-durations build/test-results/test-durations.json \
         --github-summary "$GITHUB_STEP_SUMMARY"
 """
 
@@ -25,6 +30,8 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
+import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -89,18 +96,36 @@ def summarize_bundle(path: Path):
         runs = attempt_nodes(case)
         attempts = len(runs) or 1
         if runs:
-            duration = sum(run.get("durationInSeconds") or 0 for run in runs)
+            durations = [
+                float(run.get("durationInSeconds") or 0) for run in runs
+            ]
+            duration = sum(durations)
+            passing = [
+                attempt
+                for attempt, run in zip(durations, runs)
+                if run.get("result") == "Passed"
+            ]
         else:
             duration = case.get("durationInSeconds") or 0
+            passing = []
         result = case.get("result") or "unknown"
         flaky = result == "Passed" and any(
             run.get("result") == "Failed" for run in runs
         )
+        # A retried flake must not double the shard-plan baseline: use a
+        # passing attempt's duration, not the sum of the failed and retried run.
+        if passing:
+            baseline_duration = statistics.median(passing)
+        elif runs:
+            baseline_duration = duration / attempts
+        else:
+            baseline_duration = duration
         rows.append({
             "test": f"{suite}/{case.get('name')}" if suite else case.get("name", "<unnamed>"),
             "result": result,
             "attempts": attempts,
             "duration": round(duration, 3),
+            "baselineDuration": round(baseline_duration, 3),
             "flaky": flaky,
         })
 
@@ -231,6 +256,11 @@ def main() -> int:
         help="Append the markdown report to this file (usually $GITHUB_STEP_SUMMARY).",
     )
     parser.add_argument(
+        "--write-durations",
+        type=Path,
+        help="Write a per-test duration baseline for scripts/shard-plan.py.",
+    )
+    parser.add_argument(
         "--slowest", type=int, default=20,
         help="Maximum rows in the markdown table; 0 means all (default: 20).",
     )
@@ -251,6 +281,7 @@ def main() -> int:
     total_tests = 0
     total_flaky = 0
     over_budget = []
+    duration_samples: dict[str, list[float]] = {}
 
     for path in paths:
         try:
@@ -260,6 +291,11 @@ def main() -> int:
             continue
         total_tests += len(rows)
         total_flaky += sum(1 for row in rows if row["flaky"])
+        for row in rows:
+            name = re.sub(r"\(\)$", "", row["test"])
+            duration_samples.setdefault(name, []).append(
+                row["baselineDuration"]
+            )
         if args.budget > 0:
             over_budget.extend(
                 {
@@ -310,6 +346,28 @@ def main() -> int:
         (output / "report.md").write_text(report)
         (output / "report.json").write_text(json.dumps(payload, indent=2) + "\n")
         print(f"wrote {output / 'report.md'} and {output / 'report.json'}", file=sys.stderr)
+
+    if args.write_durations:
+        durations = {
+            name: round(statistics.median(samples), 3)
+            for name, samples in sorted(duration_samples.items())
+            if samples
+        }
+        args.write_durations.parent.mkdir(parents=True, exist_ok=True)
+        args.write_durations.write_text(
+            json.dumps(
+                {
+                    "source": (
+                        "scripts/test-report.py (median across bundles of "
+                        "passing attempts)"
+                    ),
+                    "durations": durations,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        print(f"wrote {args.write_durations}", file=sys.stderr)
 
     if args.github_summary:
         with open(args.github_summary, "a") as summary_file:

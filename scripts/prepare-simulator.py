@@ -8,7 +8,8 @@ runtime works before the pin is bumped.
 
 The selected UDID is the only thing written to stdout. Progress and phase
 timings go to stderr so the workflow can capture the UDID with a command
-substitution.
+substitution. ``--download-app`` and ``--app-sha`` only handle the pinned app
+archive and print its path or SHA-256 instead.
 """
 
 from __future__ import annotations
@@ -552,15 +553,81 @@ def verify_and_extract(zip_path: Path, workdir: Path) -> Path:
     return min(apps, key=lambda path: len(path.parts))
 
 
-def start_app_prep(workdir: Path) -> Future[Path]:
-    """Download, verify, and extract the app while the simulator boots.
+def resolve_app_path(path: Path) -> Path:
+    """Return the shallowest ``.app`` bundle at ``path`` or below it."""
+    if path.suffix == ".app" and path.is_dir():
+        candidates = [path]
+    elif path.is_dir():
+        candidates = [item for item in path.rglob("*.app") if item.is_dir()]
+    else:
+        candidates = []
+    if not candidates:
+        raise SystemExit(f"error: no .app bundle found at {path}")
+    app = min(candidates, key=lambda item: len(item.parts))
+    info = app / "Info.plist"
+    if not info.exists():
+        raise SystemExit(f"error: {app} has no Info.plist")
+    result = subprocess.run(
+        ["plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", str(info)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            f"error: could not read CFBundleIdentifier from {info}: "
+            f"{result.stderr.strip()}"
+        )
+    bundle_id = result.stdout.strip()
+    if bundle_id != "org.wdiodemoapp":
+        raise SystemExit(
+            f"error: {app} is {bundle_id or '<unknown>'}, expected org.wdiodemoapp"
+        )
+    return app
 
-    Extraction is disk-heavy and measured over two minutes on a loaded runner,
-    so it runs on its own thread instead of after ``bootstatus``. The result
-    is awaited right before install; failures propagate through the future.
+
+def download_app_into(destination: Path) -> Path:
+    """Download, verify, and extract the pinned app into ``destination``.
+
+    The build job does this once and ships the bundle to every shard, so the
+    simulator jobs no longer spend minutes behind the same ``curl``/``ditto``.
+    """
+    destination.mkdir(parents=True, exist_ok=True)
+    existing = [item for item in destination.rglob("*.app") if item.is_dir()]
+    if existing:
+        app = resolve_app_path(destination)
+        log(f"app already present: {app}")
+        return app
+
+    workdir = Path(tempfile.mkdtemp(prefix="wdio-app-", dir=destination.parent))
+    try:
+        zip_path = workdir / "wdio.zip"
+        download_app(zip_path)
+        log("verifying and extracting the app")
+        app = verify_and_extract(zip_path, workdir)
+        target = destination / app.name
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(app), str(target))
+        return resolve_app_path(target)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def start_app_prep(workdir: Path, app_path: Path | None = None) -> Future[Path]:
+    """Prepare the app while the simulator boots.
+
+    With ``app_path`` the tarball's prebuilt bundle is used as-is; otherwise it
+    is downloaded, verified, and extracted. Extraction is disk-heavy and
+    measured over two minutes on a loaded runner, so it runs on its own thread
+    instead of after ``bootstatus``. The result is awaited right before install;
+    failures propagate through the future.
     """
 
     def worker() -> Path:
+        if app_path is not None:
+            app = resolve_app_path(app_path)
+            log(f"using prebuilt app: {app}")
+            return app
         zip_path = workdir / "wdio.zip"
         download_app(zip_path)
         log("verifying and extracting the app")
@@ -657,7 +724,34 @@ def main() -> int:
         action="store_true",
         help="Select the device and write metadata without booting or installing.",
     )
+    parser.add_argument(
+        "--app-path",
+        type=Path,
+        help="Use an already extracted .app bundle (or a directory containing "
+             "one) instead of downloading the pinned release.",
+    )
+    parser.add_argument(
+        "--download-app",
+        type=Path,
+        metavar="DIR",
+        help="Download and extract the pinned app into DIR, print its path, and exit.",
+    )
+    parser.add_argument(
+        "--app-sha",
+        action="store_true",
+        help="Print the pinned app archive SHA-256 and exit (cache key).",
+    )
     args = parser.parse_args()
+
+    if args.app_sha:
+        print(APP_SHA256)
+        return 0
+
+    if args.download_app:
+        app = download_app_into(args.download_app)
+        log(f"app ready: {app}")
+        print(app)
+        return 0
 
     pin = load_pin(args.pin) if args.pin.exists() else None
     if pin is None and not args.latest:
@@ -693,7 +787,7 @@ def main() -> int:
             disable_autofill_preboot(device)
             configure_typing_preboot(device)
 
-        app = start_app_prep(workdir)
+        app = start_app_prep(workdir, args.app_path)
 
         boot_started = time.monotonic()
         ensure_booted(device, booted_before)
