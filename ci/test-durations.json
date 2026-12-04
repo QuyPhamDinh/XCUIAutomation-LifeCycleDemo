@@ -1,0 +1,10 @@
+{
+  "source": "Previous report.json (iOS 27.2, five-test run)",
+  "durations": {
+    "ColdRelaunchTests/testFormsStateClearsAfterTermination": 61.6,
+    "WarmResumeTests/testFormsStateSurvivesHomeAndResume": 37.7,
+    "WarmResumeTests/testFormsStateSurvivesAppSwitcher": 30.9,
+    "SignupTests/testSuccessfulSignup": 28.8,
+    "LoginTests/testSuccessfulLogin": 27.4
+  }
+}
