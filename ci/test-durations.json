@@ -1,5 +1,5 @@
 {
-  "source": "Previous report.json (iOS 27.2, five-test run)",
+  "source": "Serial five-test baseline (iOS 27.2); refresh with test-report.py --write-durations",
   "durations": {
     "ColdRelaunchTests/testFormsStateClearsAfterTermination": 61.6,
     "WarmResumeTests/testFormsStateSurvivesHomeAndResume": 37.7,
