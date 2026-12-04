@@ -51,9 +51,7 @@ DEFAULT_MIN_PARALLEL_TESTS = 4
 # explicit ``// @serial`` or ``// serial:`` directive (in the method body or the
 # comment block above it) covers renamed helpers and other system UI.
 SERIAL_MARKERS = ("appswitcher", "springboard")
-SERIAL_DIRECTIVE_RE = re.compile(
-    r"(?:/{2,}|\*)\s*(?:@serial\b|serial:)", re.IGNORECASE
-)
+SERIAL_DIRECTIVE_RE = re.compile(r"@serial\b|serial:", re.IGNORECASE)
 
 # Scan the comment- and string-masked source so commented-out stubs and braces
 # inside literals cannot change the plan. Superclass is optional so inheritance
@@ -183,6 +181,48 @@ def scrub_swift(text: str) -> str:
             continue
         index += 1
     return "".join(characters)
+
+
+def comment_text(text: str) -> str:
+    """Return only the comments in ``text``; string literals are skipped."""
+    comments = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            end = length if end < 0 else end
+            comments.append(text[index:end])
+            index = end
+            continue
+        if text.startswith("/*", index):
+            depth = 1
+            end = index + 2
+            while end < length and depth:
+                if text.startswith("/*", end):
+                    depth += 1
+                    end += 2
+                elif text.startswith("*/", end):
+                    depth -= 1
+                    end += 2
+                else:
+                    end += 1
+            comments.append(text[index:end])
+            index = end
+            continue
+
+        hashes = 0
+        probe = index
+        while probe < length and text[probe] == "#":
+            hashes += 1
+            probe += 1
+        if probe < length and text[probe] == '"':
+            multiline = text.startswith('"""', probe)
+            content_start = probe + (3 if multiline else 1)
+            index = string_end(text, content_start, hashes, multiline)
+            continue
+        index += 1
+    return "\n".join(comments)
 
 
 def matching_brace(text: str, open_index: int) -> int:
@@ -326,11 +366,10 @@ def is_serial(method: TestMethod) -> bool:
     text = f"{method.name} {method.body}".lower()
     if any(marker in text for marker in SERIAL_MARKERS):
         return True
-    # The leading block is comments only, so a bare ``@serial`` on its own
-    # line works inside ``/* ... */`` as well as ``///``.
-    if re.search(r"@serial\b|serial:", method.leading, re.IGNORECASE):
-        return True
-    return bool(SERIAL_DIRECTIVE_RE.search(method.body))
+    # ``@serial`` works in a body comment or the comment block above the
+    # method, including a bare line inside ``/* ... */``.
+    comments = f"{method.leading}\n{comment_text(method.body)}"
+    return bool(SERIAL_DIRECTIVE_RE.search(comments))
 
 
 def normalize_test_name(name: str) -> str:
