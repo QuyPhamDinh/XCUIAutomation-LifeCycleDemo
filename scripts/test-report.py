@@ -12,7 +12,8 @@ budget breach is reported, never fatal, so slow tests stay visible without
 turning the build red.
 
 ``--write-durations`` writes the per-test median durations used by
-``scripts/shard-plan.py`` to balance CI shards.
+``scripts/shard-plan.py`` to balance CI shards. Retried tests contribute a
+passing attempt's duration, not the sum of the failed and retried runs.
 
 Usage:
     python3 scripts/test-report.py \
@@ -95,18 +96,36 @@ def summarize_bundle(path: Path):
         runs = attempt_nodes(case)
         attempts = len(runs) or 1
         if runs:
-            duration = sum(run.get("durationInSeconds") or 0 for run in runs)
+            durations = [
+                float(run.get("durationInSeconds") or 0) for run in runs
+            ]
+            duration = sum(durations)
+            passing = [
+                attempt
+                for attempt, run in zip(durations, runs)
+                if run.get("result") == "Passed"
+            ]
         else:
             duration = case.get("durationInSeconds") or 0
+            passing = []
         result = case.get("result") or "unknown"
         flaky = result == "Passed" and any(
             run.get("result") == "Failed" for run in runs
         )
+        # A retried flake must not double the shard-plan baseline: use a
+        # passing attempt's duration, not the sum of the failed and retried run.
+        if passing:
+            baseline_duration = statistics.median(passing)
+        elif runs:
+            baseline_duration = duration / attempts
+        else:
+            baseline_duration = duration
         rows.append({
             "test": f"{suite}/{case.get('name')}" if suite else case.get("name", "<unnamed>"),
             "result": result,
             "attempts": attempts,
             "duration": round(duration, 3),
+            "baselineDuration": round(baseline_duration, 3),
             "flaky": flaky,
         })
 
@@ -274,7 +293,9 @@ def main() -> int:
         total_flaky += sum(1 for row in rows if row["flaky"])
         for row in rows:
             name = re.sub(r"\(\)$", "", row["test"])
-            duration_samples.setdefault(name, []).append(row["duration"])
+            duration_samples.setdefault(name, []).append(
+                row["baselineDuration"]
+            )
         if args.budget > 0:
             over_budget.extend(
                 {
@@ -336,7 +357,10 @@ def main() -> int:
         args.write_durations.write_text(
             json.dumps(
                 {
-                    "source": "scripts/test-report.py (median across bundles)",
+                    "source": (
+                        "scripts/test-report.py (median across bundles of "
+                        "passing attempts)"
+                    ),
                     "durations": durations,
                 },
                 indent=2,

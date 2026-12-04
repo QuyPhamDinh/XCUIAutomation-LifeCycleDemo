@@ -194,7 +194,8 @@ so slow tests stay visible without failing the run. Pass `--budget 0` to
 disable the check. `--steps <dir>` adds CI step timings from `*.timing` files
 (`<start-epoch> <end-epoch>`) to the markdown and JSON report.
 `--write-durations <path>` writes the per-test median duration baseline consumed
-by `scripts/shard-plan.py`.
+by `scripts/shard-plan.py`. For a retried flake it records the passing attempt,
+not the failed attempt plus the retry.
 
 ### Parallel workers and sharding
 
@@ -222,23 +223,32 @@ while experimenting.
 class. The build job runs `scripts/shard-plan.py`, which:
 
 - discovers every class and `test*` method under
-  `WDIODemoAutomationUITests/Tests/**/*Tests.swift`, so adding a class needs no
-  YAML edit,
+  `WDIODemoAutomationUITests/Tests/**/*.swift`, so adding a class needs no YAML
+  edit. Files need not be named `*Tests.swift`: a class qualifies when it
+  inherits `XCTestCase` directly, through a base class ending in `TestCase` or
+  `Tests`, or through another discovered class. Comments and string literals
+  are masked before scanning, so commented-out stubs and braces in text cannot
+  drop a class from the plan,
 - bin-packs classes into 2–4 shards (or `ceil(total_duration /
   target_shard_minutes)`), using the per-test baseline in
-  `ci/test-durations.json`; missing durations fall back to an even split,
+  `ci/test-durations.json`; missing durations fall back to an even split. If
+  one class exceeds the target shard time on its own, it is split into
+  method-level units so it can span shards,
 - gives each shard several `-only-testing` targets instead of one class, and
 - pulls SpringBoard tests into a serial shard. Detection is automatic: a test
-  method that mentions `AppSwitcher` or `springboard` runs with
+  method that mentions `AppSwitcher` or `springboard`, or that carries a
+  `// @serial` or `// serial:` directive in its body or doc comment, runs with
   `-parallel-testing-enabled NO`; everything else is eligible for
   `-parallel-testing-enabled YES -maximum-parallel-testing-workers 2` (3 on a
-  larger runner). A class with both kinds of tests is selected method-by-method,
-  so the serial test does not drag its whole class out of the parallel bucket.
-  Clones are only enabled for shards with at least four test methods: on the
-  pinned 3-core runner a two-test shard spawned Clone 2, hit
-  `DTServiceHubClient` connection errors, and failed `SignupTests`, while clone
-  startup (~1 minute) outweighed the gain. Use `--shards 1` on a larger runner
-  to put the whole suite in one shard and exercise the worker path.
+  larger runner). Use the directive when a test drives system UI through a
+  renamed helper or a permission prompt. A class with both kinds of tests is
+  selected method-by-method, so the serial test does not drag its whole class
+  out of the parallel bucket. Clones are only enabled for shards with at least
+  four test methods: on the pinned 3-core runner a two-test shard spawned
+  Clone 2, hit `DTServiceHubClient` connection errors, and failed `SignupTests`,
+  while clone startup (~1 minute) outweighed the gain. Use `--shards 1` on a
+  larger runner to put the whole suite in one shard and exercise the worker
+  path.
 
 The plan also prints a per-shard summary and writes `shard-plan.json` and
 `test-classes.json` next to the build timings. Preview a plan locally with a
