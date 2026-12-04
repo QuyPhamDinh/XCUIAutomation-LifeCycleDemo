@@ -170,6 +170,10 @@ python3 scripts/test-report.py \
 
 The report is printed, and `report.md`/`report.json` are written to
 `--output`. Flake detection needs retries, so pair it with `RETRY=YES`.
+Failures and flakes are listed before clean passes, and `--slowest` (default 20)
+never truncates them: every non-passing or flaky test stays in the markdown
+table, with only clean passes beyond the limit collapsed into a
+`+N more passing tests` row.
 
 ### Repeating a test
 
@@ -190,6 +194,13 @@ to clear a wedged HID/keyboard service. The command exits non-zero if any run
 fails. `ONLY` accepts one or more classes or `Class/method` values, for example
 `ONLY="LoginTests SignupTests"`. The harness reuses the existing `.xctestrun`;
 pass `REPEAT_BUILD=YES` (or `--build`) after changing test code.
+
+`--plan` reads the plan's `selectedTests` from `*.xctestplan` at the repository
+root, so `Smoke.xctestplan` and `Lifecycle.xctestplan` are the single source of
+truth. Adding `Regression.xctestplan` makes `--plan Regression` work with no
+script change. A plan without `selectedTests` (such as `All.xctestplan`) runs
+the whole suite. `--build` still builds the shared `All` `.xctestrun`; the plan
+filters are applied per iteration with `-only-testing`.
 
 Tests slower than `--budget` seconds (default 60) are marked with ⚠ in the
 table and listed in `overBudget`. A budget breach is a warning, not a failure,

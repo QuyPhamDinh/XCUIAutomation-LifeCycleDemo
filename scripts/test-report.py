@@ -39,6 +39,21 @@ from pathlib import Path
 DEFAULT_BUDGET_SECONDS = 60.0
 
 
+def row_sort_key(row: dict) -> tuple[int, float]:
+    """Rank failures and flakes above clean passes, then by duration.
+
+    Attention items must stay at the top of the markdown table so ``--slowest``
+    cannot hide a fast failure behind a long tail of passing tests.
+    """
+    if row["result"] != "Passed":
+        bucket = 0
+    elif row["flaky"]:
+        bucket = 1
+    else:
+        bucket = 2
+    return bucket, -row["duration"]
+
+
 def xcresult_json(subcommand: str, path: Path) -> dict:
     completed = subprocess.run(
         [
@@ -129,7 +144,7 @@ def summarize_bundle(path: Path):
             "flaky": flaky,
         })
 
-    rows.sort(key=lambda row: row["duration"], reverse=True)
+    rows.sort(key=row_sort_key)
     return summary, rows
 
 
@@ -221,14 +236,25 @@ def markdown_for(
         "| Test | Result | Attempts | Duration | Flaky |",
         "|---|---|---:|---:|:---:|",
     ])
-    for row in rows[:slowest] if slowest > 0 else rows:
+    attention = [
+        row for row in rows if row["result"] != "Passed" or row["flaky"]
+    ]
+    clean = [
+        row for row in rows if row["result"] == "Passed" and not row["flaky"]
+    ]
+    if slowest > 0:
+        visible = attention + clean[: max(0, slowest - len(attention))]
+    else:
+        visible = rows
+    for row in visible:
         marker = " ⚠" if budget > 0 and row["duration"] > budget else ""
         lines.append(
             f"| `{row['test']}` | {row['result']} | {row['attempts']} "
             f"| {row['duration']:.1f}s{marker} | {'yes' if row['flaky'] else ''} |"
         )
-    if slowest > 0 and len(rows) > slowest:
-        lines.append(f"| _+{len(rows) - slowest} more tests_ | | | | |")
+    hidden = len(rows) - len(visible)
+    if hidden > 0:
+        lines.append(f"| _+{hidden} more passing tests_ | | | | |")
     lines.append("")
     return lines
 
