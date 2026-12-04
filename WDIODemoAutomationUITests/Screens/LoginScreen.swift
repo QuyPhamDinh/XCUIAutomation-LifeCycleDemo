@@ -2,7 +2,7 @@ import XCTest
 import XCUIAutomation
 
 @MainActor
-struct LoginScreen: Screen {
+struct LoginScreen: TabScreen {
     enum Identifier {
         static let screen = "Login-screen"
         static let loginContainer = "button-login-container"

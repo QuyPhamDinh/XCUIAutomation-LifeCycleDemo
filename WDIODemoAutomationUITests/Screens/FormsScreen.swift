@@ -2,7 +2,7 @@ import XCTest
 import XCUIAutomation
 
 @MainActor
-struct FormsScreen: Screen {
+struct FormsScreen: TabScreen {
     enum Identifier {
         static let screen = "Forms-screen"
         static let textInput = "text-input"

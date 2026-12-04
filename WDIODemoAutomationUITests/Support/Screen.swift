@@ -1,18 +1,17 @@
 import XCTest
 import XCUIAutomation
 
-/// Contract shared by every screen object.
+/// Identity and readiness contract shared by every screen object.
 ///
-/// Screens own their identifiers and expose one readiness anchor (`screen`).
-/// Readiness and navigation live here so tests never re-implement them.
+/// Navigation is intentionally not part of this protocol: tabs, pushed views,
+/// modal sheets, and deep links enter screens in different ways. See
+/// `Navigation.swift` for `TabScreen` and `DeepLinkScreen`.
 @MainActor
 protocol Screen {
     var app: XCUIApplication { get }
     var screen: XCUIElement { get }
-    var tab: AppTab { get }
 
     func waitForReady(timeout: TimeInterval) -> Bool
-    func open(file: StaticString, line: UInt) -> Bool
 }
 
 extension Screen {
@@ -23,11 +22,5 @@ extension Screen {
     /// `screen` directly.
     func waitForReady(timeout: TimeInterval = DemoConfiguration.timeout) -> Bool {
         screen.waitForExistence(timeout: timeout)
-    }
-
-    /// Selects the screen's tab and waits until it is ready.
-    func open(file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard TabBar(app: app).open(tab, file: file, line: line) else { return false }
-        return waitForReady()
     }
 }
