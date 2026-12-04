@@ -4,6 +4,7 @@ import XCUIAutomation
 @MainActor
 class DemoUITestCase: XCTestCase {
     var app: XCUIApplication!
+    private(set) var testSessionID = TestData.uniqueID()
 
     var bundleIdentifier: String { DemoConfiguration.bundleIdentifier }
     var readyElement: XCUIElement { TabBar(app: app).element(for: .home) }
@@ -11,7 +12,9 @@ class DemoUITestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        testSessionID = TestData.uniqueID()
         app = XCUIApplication(bundleIdentifier: bundleIdentifier)
+        configureForTest(app)
         app.launch()
         XCTAssertTrue(readyElement.waitForExistence(timeout: DemoConfiguration.timeout),
                       readinessFailureMessage)
@@ -20,6 +23,22 @@ class DemoUITestCase: XCTestCase {
     override func tearDownWithError() throws {
         app?.terminate()
         app = nil
+    }
+
+    /// Applies the per-test launch contract.
+    ///
+    /// The reset argument lets an in-house target clear its persisted state
+    /// before the first screen appears. The external WDIO demo app ignores the
+    /// argument, so stateful tests also use `TestData.uniqueEmail()` for
+    /// accounts; in-memory form state is cleared by the termination in
+    /// `tearDownWithError`.
+    func configureForTest(_ app: XCUIApplication) {
+        if DemoConfiguration.resetState {
+            app.launchArguments.append(DemoConfiguration.resetStateArgument)
+        }
+        app.launchEnvironment["UITEST_RUN_ID"] = TestData.runID
+        app.launchEnvironment["UITEST_SESSION_ID"] = testSessionID
+        app.launchEnvironment["UITEST_RESET_STATE"] = DemoConfiguration.resetState ? "1" : "0"
     }
 
     override func record(_ issue: XCTIssue) {

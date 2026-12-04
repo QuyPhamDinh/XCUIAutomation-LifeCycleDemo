@@ -127,7 +127,7 @@ jobs:
       - name: Restore build cache
         id: build-cache-restore
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/DerivedData
           key: ${{ steps.build-cache.outputs.key }}
@@ -152,7 +152,7 @@ jobs:
       - name: Save build cache
         if: steps.build-cache-restore.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/DerivedData
           key: ${{ steps.build-cache.outputs.key }}
@@ -167,7 +167,7 @@ jobs:
       - name: Restore WDIO app cache
         id: app-cache-restore
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/app
           key: wdio-app-${{ steps.app.outputs.sha }}
@@ -184,7 +184,7 @@ jobs:
       - name: Save WDIO app cache
         if: steps.app-cache-restore.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/app
           key: wdio-app-${{ steps.app.outputs.sha }}
@@ -226,7 +226,7 @@ jobs:
           ls -lh build/ui-test-build.tar.gz
 
       - name: Upload build products
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ui-test-build
           path: build/ui-test-build.tar.gz
@@ -235,7 +235,7 @@ jobs:
 
       - name: Upload build timings
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: build-timings
           path: build/test-results
@@ -261,7 +261,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download build products
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           name: ui-test-build
           path: build
@@ -327,7 +327,7 @@ jobs:
 
       - name: Upload ${{ matrix.label }} result
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: xcresult-${{ matrix.id }}
           # Match the bundle with a wildcard: uploading the directory itself
@@ -347,7 +347,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Download build products
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           name: ui-test-build
           path: build
@@ -401,7 +401,7 @@ jobs:
 
       - name: Upload parallel result
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: xcresult-parallel
           # Keep the .xcresult directory name (see the shard upload).
@@ -424,7 +424,7 @@ jobs:
 
       - name: Download shard results
         continue-on-error: true
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           pattern: xcresult-*
           path: artifacts
@@ -432,7 +432,7 @@ jobs:
 
       - name: Download build timings
         continue-on-error: true
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           name: build-timings
           path: build-info
@@ -452,7 +452,7 @@ jobs:
 
       - name: Upload combined results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ios-ui-test-results
           path: build/test-results/

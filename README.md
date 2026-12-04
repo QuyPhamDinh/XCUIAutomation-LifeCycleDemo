@@ -75,6 +75,7 @@ WDIODemoAutomationUITests/
   Screens/                        FormsScreen, LoginScreen
   Screens/Components/             TabBar, AlertComponent
   Support/                        DemoConfiguration, DemoUITestCase,
+                                  Screen + Navigation, TestData,
                                   LifecycleActions, XCUIElement extensions
 LifeCycleDemo/                    placeholder host app (not under test)
 All.xctestplan / Smoke.xctestplan / Lifecycle.xctestplan
@@ -105,8 +106,10 @@ the alert title contains `Success`, then dismisses the alert and waits for it to
 disappear.
 
 `SignupTests.testSuccessfulSignup` opens the Login tab, switches to the signup
-form, fills email, password, and confirmation, submits, asserts the alert title
-contains `Signed Up`, and dismisses it.
+form, fills a unique email from `TestData.uniqueEmail()` plus the demo password
+and confirmation, submits, asserts the alert title contains `Signed Up`, and
+dismisses it. The unique account keeps parallel workers and repeated runs from
+colliding on shared server-side state.
 
 ### Lifecycle tests
 
@@ -286,14 +289,32 @@ done
 
 ## Configuration
 
-`Support/DemoConfiguration.swift` holds the shared values:
+`Support/DemoConfiguration.swift` reads the test-runner environment once at
+startup, so a test plan configuration or `xcodebuild` can point the same suite at
+another environment without a code change. Empty or unset variables keep the
+demo defaults. From the command line, prefix a variable with `TEST_RUNNER_`;
+xcodebuild strips the prefix before the test runner starts:
 
-- App bundle ID: `org.wdiodemoapp`
-- Default timeout: 15 s
-- App Switcher card label: `WDIO`
-- Demo credentials: `test@webdriver.io` / `Test1234!`
+```bash
+TEST_RUNNER_WDIO_TIMEOUT=30 TEST_RUNNER_WDIO_EMAIL=qa@example.com \
+  xcodebuild test -project WDIODemoAutomation.xcodeproj \
+  -scheme WDIODemoAutomation -testPlan All \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro Max'
+```
 
-Credential values are demo-only. Do not add production secrets.
+| Variable | Default | Purpose |
+|---|---|---|
+| `WDIO_BUNDLE_ID` | `org.wdiodemoapp` | Target app bundle ID |
+| `WDIO_TIMEOUT` | `15` | Default readiness/control timeout in seconds |
+| `WDIO_APP_SWITCHER_LABEL` | `WDIO` | SpringBoard App Switcher card label |
+| `WDIO_EMAIL` / `WDIO_PASSWORD` | `test@webdriver.io` / `Test1234!` | Seeded login account |
+| `WDIO_DEEP_LINK_SCHEME` | `wdio` | Scheme used by `DeepLinkRoute` |
+| `WDIO_RESET_STATE` | `1` | Append the reset argument on every launch |
+| `WDIO_RESET_ARGUMENT` | `-UITestResetState` | Argument an in-house app reads to clear persisted state |
+
+The external WDIO demo app ignores the reset argument; stateful tests therefore
+use unique accounts from `TestData`. Credential values are demo-only. Do not add
+production secrets.
 
 ### Typing and simulator locale
 
@@ -382,16 +403,23 @@ verification. Presence checks use XCTest's `waitForExistence`/
 
 ## Conventions
 
-- A screen is a `@MainActor` struct conforming to `Screen`
-  (`Support/Screen.swift`), taking `XCUIApplication` and exposing:
-  - `tab`, `screen`, plus the inherited `open()` and `waitForReady()`,
+- Every screen is a `@MainActor` struct taking `XCUIApplication`, conforming to
+  `Screen` (`Support/Screen.swift`) and exposing:
+  - `screen` plus `waitForReady()`,
   - internal `Identifier` constants so tests and components can reuse them
     instead of duplicating selector literals,
   - actions returning `Bool` and calling `XCTFail` with the caller's
     `#filePath`/`#line`.
-- Tests call `open()`/`waitForReady()`; do not wait on a screen's `screen`
-  element directly. If readiness means more than the anchor, override
-  `waitForReady` in that screen so every test picks up the change.
+- A bottom-tab screen conforms to `TabScreen` (`Support/Navigation.swift`) and
+  adds `tab`, which supplies `open()`. A pushed view or modal sheet conforms
+  only to `Screen`: it is entered through a parent action, and that action waits
+  for the destination's `waitForReady()`. No fake `AppTab` cases are needed.
+- A screen reached by URL conforms to `DeepLinkScreen` and supplies
+  `deepLinkURL`; `openViaDeepLink()` launches the app with that route.
+  `DeepLinkRoute` builds scheme/host/path URLs consistently.
+- Tests call `open()`, `openViaDeepLink()`, or `waitForReady()`; do not wait on
+  a screen's `screen` element directly. If readiness means more than the anchor,
+  override `waitForReady` in that screen so every test picks up the change.
 - Reusable UI fragments (tab bar, alerts, keyboards) belong in
   `Screens/Components`.
 - Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
@@ -416,10 +444,11 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    `Screens/HomeScreen.swift`. If the test only reuses an existing screen, skip
    to step 3.
 
-2. Create the screen object. Conform to `Screen` and keep identifiers
-   internal (not `private`) so tests and components can reuse them. The
-   protocol supplies `open()` and `waitForReady()`; override `waitForReady`
-   only when readiness needs more than the anchor:
+2. Create the screen object. Use `TabScreen` when a bottom tab opens it; that
+   supplies `open()` and `waitForReady()`. A pushed view or modal sheet conforms
+   only to `Screen` and is entered through a parent action. Keep identifiers
+   internal (not `private`) so tests and components can reuse them, and override
+   `waitForReady` only when readiness needs more than the anchor:
 
    ```swift
    // WDIODemoAutomationUITests/Screens/HomeScreen.swift
@@ -427,7 +456,7 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    import XCUIAutomation
 
    @MainActor
-   struct HomeScreen: Screen {
+   struct HomeScreen: TabScreen {
        enum Identifier {
            static let screen = "Home-screen"
            static let tagline = "Demo app for the appium-boilerplate"
@@ -440,6 +469,17 @@ Worked example: add a Home test that verifies the demo tagline is visible.
        var tagline: XCUIElement { app.staticTexts[Identifier.tagline] }
    }
    ```
+
+   For a pushed or modal destination, keep `struct PickerModalScreen: Screen`
+   with `app` and `screen`, then add an action on the parent:
+
+   ```swift
+   return PickerModalScreen(app: app).waitForReady()
+   ```
+
+   For a URL route, add `struct ItemDetailScreen: DeepLinkScreen` with
+   `deepLinkURL` from `DeepLinkRoute(host: "items", path: "/\(itemID)").url`.
+   Tests jump directly to it with `openViaDeepLink()`.
 
    Verify identifiers against the real hierarchy before relying on them: run a
    failing test (or attach `app.debugDescription`) and read the
@@ -511,6 +551,9 @@ Checklist for a new test:
 - [ ] Selectors are confirmed against the installed app version (v2.2.0).
 - [ ] The test passes locally and in CI, and the focused plan was updated if
       needed.
+- [ ] The screen conforms to `TabScreen`, `DeepLinkScreen`, or the base
+      `Screen` for a pushed/modal destination; no fake `AppTab` cases.
+- [ ] Stateful tests use `TestData` and do not share fixed accounts.
 - [ ] Test data is demo-only; no secrets or real accounts.
 
 ## Reliability notes
@@ -526,6 +569,14 @@ Checklist for a new test:
   `app.state == .runningForeground`.
 - Tests depend on the app resetting in-memory state when relaunched; the cold
   relaunch test asserts that behavior.
+- `DemoUITestCase` launches each test with `-UITestResetState`, plus
+  `UITEST_RUN_ID`, `UITEST_SESSION_ID`, and `UITEST_RESET_STATE` in the
+  environment. An in-house app should clear persisted state when it sees the
+  reset argument; the external WDIO demo app ignores it.
+- Stateful tests must not share a fixed account. Signup uses
+  `TestData.uniqueEmail()`; use `TestData.uniqueID()` / `uniqueText()` for other
+  server-side or persisted values so parallel clones stay independent. In-memory
+  form state is cleared by the termination in `tearDownWithError`.
 
 ## GitHub Actions
 
