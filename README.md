@@ -582,13 +582,13 @@ after 21m: a two-test shard spawned Clone 2, the clone could not connect its
 service hub, and `SignupTests` failed both attempts. The report still merged all
 three bundles correctly. The planner now keeps shards with fewer than four test
 methods serial; use `--shards 1` or a larger runner to exercise the two-worker
-path. With that guard, run `47244846317` passed all five tests with zero flakes
-in 13m11s end to end: build 37s, Shard 1 9m38s, Shard 2 9m36s, the serial shard
-8m14s, and the report 13s. `ColdRelaunchTests` still exceeded the 60s per-test
-budget at 110.9s while three runners booted simulators concurrently. Simulator
-boot and install still dominate a small suite; a cached simulator template on a
-persistent runner is the next lever, but GitHub-hosted runners are ephemeral, so
-the workflow does not clone a golden device today.
+path. After the discovery hardening, run `47251477164` passed all five tests
+with zero flakes and no budget breaches in 13m40s end to end: build 32s, Shard 1
+8m28s (queued 4m18s for a runner), Shard 2 7m41s, the serial shard 7m45s, and
+the report 14s. The slowest test was `ColdRelaunchTests` at 58.9s against the
+60s budget. Simulator boot and install still dominate a small suite; a cached
+simulator template on a persistent runner is the next lever, but GitHub-hosted
+runners are ephemeral, so the workflow does not clone a golden device today.
 
 ### Simulator pin
 
