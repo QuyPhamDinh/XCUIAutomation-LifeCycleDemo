@@ -34,6 +34,7 @@ import re
 import statistics
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DEFAULT_BUDGET_SECONDS = 60.0
@@ -146,6 +147,20 @@ def summarize_bundle(path: Path):
 
     rows.sort(key=row_sort_key)
     return summary, rows
+
+
+def read_bundle(path: Path) -> tuple[Path, dict | None, list | None, str | None]:
+    """Summarize one bundle, returning the read error instead of raising.
+
+    ``xcresulttool`` runs as an external process, so reading bundles in
+    parallel overlaps those invocations. ``pool.map`` preserves the input
+    order, which keeps the report stable even though reads finish out of order.
+    """
+    try:
+        summary, rows = summarize_bundle(path)
+    except subprocess.CalledProcessError as error:
+        return path, None, None, error.stderr or str(error)
+    return path, summary, rows, None
 
 
 def format_duration(seconds: float) -> str:
@@ -309,11 +324,16 @@ def main() -> int:
     over_budget = []
     duration_samples: dict[str, list[float]] = {}
 
-    for path in paths:
-        try:
-            summary, rows = summarize_bundle(path)
-        except subprocess.CalledProcessError as error:
-            print(f"warning: could not read {path}: {error.stderr or error}", file=sys.stderr)
+    # Each bundle needs two xcresulttool subprocesses; read a bounded number of
+    # bundles at once so 8-12 shards finish in roughly the slowest bundle's time
+    # instead of the sum. map() preserves order, so the report is unchanged.
+    max_workers = min(8, len(paths))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        results = list(pool.map(read_bundle, paths))
+
+    for path, summary, rows, read_error in results:
+        if read_error is not None:
+            print(f"warning: could not read {path}: {read_error}", file=sys.stderr)
             continue
         total_tests += len(rows)
         total_flaky += sum(1 for row in rows if row["flaky"])
