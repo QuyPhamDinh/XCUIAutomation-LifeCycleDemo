@@ -2,7 +2,8 @@ PLAN ?= All
 PROJECT ?= WDIODemoAutomation.xcodeproj
 SCHEME ?= WDIODemoAutomation
 TARGET ?= WDIODemoAutomationUITests
-DESTINATION ?= platform=iOS Simulator,name=iPhone 16 Pro,OS=18.2
+# Match the simulator CI pins; override with `make test DESTINATION=...`.
+DESTINATION ?= $(shell python3 -c "import json; p=json.load(open('ci/simulator.json')); print(f'platform=iOS Simulator,name={p[\"device\"]},OS={p[\"runtime\"].removeprefix(\"iOS \")}')")
 PARALLEL ?= NO
 WORKERS ?= 2
 RETRY ?= NO

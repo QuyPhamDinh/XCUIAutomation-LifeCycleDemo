@@ -484,7 +484,12 @@ Presence checks use XCTest's `waitForExistence`/`waitForNonExistence`.
   - internal `Identifier` constants so tests and components can reuse them
     instead of duplicating selector literals,
   - actions returning `Bool` and calling `XCTFail` with the caller's
-    `#filePath`/`#line`.
+    `#filePath`/`#line` on every failure path.
+- Call actions directly (`login.open()`, `forms.fillDraft(...)`) and reserve
+  `XCTAssert*` for outcome checks (`forms.isOn`, `waitForReady()`, element
+  values). `DemoUITestCase` sets `continueAfterFailure = false`, and each
+  action reports its own failure, so wrapping it in `XCTAssertTrue` only
+  duplicates the message.
 - `Screen.anyElement(_:)` returns `app.descendants(matching: .any)[identifier]`,
   so a screen does not repeat that expression for every identifier.
 - A bottom-tab screen conforms to `TabScreen` and adds `tab`. `TabScreen` is
@@ -590,7 +595,7 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    final class HomeTests: DemoUITestCase {
        func testHomeShowsDemoTagline() {
            let home = HomeScreen(app: app)
-           XCTAssertTrue(home.open(), "Home screen did not appear")
+           home.open()
            XCTAssertTrue(
                home.tagline.waitForExistence(timeout: UITestDefaults.timeout),
                "Home tagline did not appear"

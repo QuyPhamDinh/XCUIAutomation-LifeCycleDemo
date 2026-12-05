@@ -50,11 +50,13 @@ def available_plans(project: Path) -> dict[str, Path]:
     return {path.stem: path for path in sorted(project.parent.glob("*.xctestplan"))}
 
 
-def filters_for_plan(plan_path: Path, target: str = DEFAULT_TARGET) -> list[str]:
-    """Read this target's ``selectedTests`` from a test plan.
+def filters_for_plan(
+    plan_path: Path, target: str = DEFAULT_TARGET
+) -> tuple[list[str], list[str]]:
+    """Read this target's ``selectedTests`` and ``skippedTests`` from a plan.
 
-    Plans without ``selectedTests`` (such as ``All.xctestplan``) return an empty
-    list and therefore run the whole suite.
+    Plans without ``selectedTests`` (such as ``All.xctestplan``) return empty
+    lists and therefore run the whole suite.
     """
     try:
         payload = json.loads(plan_path.read_text())
@@ -63,6 +65,7 @@ def filters_for_plan(plan_path: Path, target: str = DEFAULT_TARGET) -> list[str]
             f"error: could not read test plan {plan_path.name}: {error}"
         ) from error
     selected: list[str] = []
+    skipped: list[str] = []
     for entry in payload.get("testTargets") or []:
         target_name = (entry.get("target") or {}).get("name")
         if target_name and target_name != target:
@@ -72,7 +75,12 @@ def filters_for_plan(plan_path: Path, target: str = DEFAULT_TARGET) -> list[str]
             for test in (entry.get("selectedTests") or [])
             if isinstance(test, str) and test
         )
-    return selected
+        skipped.extend(
+            test
+            for test in (entry.get("skippedTests") or [])
+            if isinstance(test, str) and test
+        )
+    return selected, skipped
 
 
 def run(cmd: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess:
@@ -205,14 +213,23 @@ def build_for_testing(destination: str, project: Path, scheme: str) -> Path:
     return built
 
 
-def normalize_filters(filters: list[str], target: str = DEFAULT_TARGET) -> list[str]:
+def normalize_filters(
+    filters: list[str],
+    target: str = DEFAULT_TARGET,
+    flag: str = "-only-testing",
+) -> list[str]:
     normalized = []
-    for value in filters:
+    for raw in filters:
+        # Xcode's plan editor writes `Class/method()`; -only-testing expects
+        # `Class/method` for both selected and skipped entries.
+        value = re.sub(r"\(\)$", "", raw.strip()).strip()
+        if not value:
+            continue
         if "/" in value and not value.startswith(f"{target}/"):
             value = f"{target}/{value}"
         elif "/" not in value:
             value = f"{target}/{value}"
-        normalized.append(f"-only-testing:{value}")
+        normalized.append(f"{flag}:{value}")
     return normalized
 
 
@@ -433,7 +450,7 @@ def main() -> int:
             f"error: unknown plan {args.plan!r} "
             f"(choose from {', '.join(plans)})"
         )
-    plan_filters = filters_for_plan(plans[args.plan], args.target)
+    plan_selected, plan_skipped = filters_for_plan(plans[args.plan], args.target)
 
     destination = resolve_destination(args.destination)
 
@@ -451,7 +468,12 @@ def main() -> int:
     result_root = result_dir / f"{args.plan}-{stamp}"
     result_root.mkdir(parents=True, exist_ok=True)
 
-    only = normalize_filters([*plan_filters, *args.only_testing], args.target)
+    only = [
+        *normalize_filters(
+            [*plan_selected, *args.only_testing], args.target, "-only-testing"
+        ),
+        *normalize_filters(plan_skipped, args.target, "-skip-testing"),
+    ]
     print(f"Plan: {args.plan}")
     print(f"Project: {project}")
     print(f"Scheme: {args.scheme}")
