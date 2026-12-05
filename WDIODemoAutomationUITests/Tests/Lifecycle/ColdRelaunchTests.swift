@@ -11,6 +11,10 @@ final class ColdRelaunchTests: DemoUITestCase {
         forms.setSwitch(true)
 
         LifecycleActions(app: app).terminateAndRelaunch()
+        XCTAssertFalse(
+            app.launchArguments.contains(DemoConfiguration.resetStateArgument),
+            "A mid-test relaunch must not repeat the reset-state argument"
+        )
         forms.open()
 
         XCTAssertTrue(forms.isInputEmpty, "Form input should be empty after termination and relaunch")

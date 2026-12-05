@@ -119,7 +119,8 @@ At process startup, configure the package defaults (or let the host's
 UITestDefaults.configure(
     timeout: 15,
     appSwitcherLabel: "MyApp",
-    deepLinkScheme: "myapp"
+    deepLinkScheme: "myapp",
+    resetStateArgument: "-MyAppResetState"
 )
 ```
 
@@ -265,7 +266,10 @@ disable the check. `--steps <dir>` adds CI step timings from `*.timing` files
 (`<start-epoch> <end-epoch>`) to the markdown and JSON report.
 `--write-durations <path>` writes the per-test median duration baseline consumed
 by `scripts/shard-plan.py`. For a retried flake it records the passing attempt,
-not the failed attempt plus the retry.
+not the failed attempt plus the retry. `--max-flake-rate <percent>` exits 1 when
+the overall flake rate exceeds the threshold, after the Markdown, JSON, and
+`$GITHUB_STEP_SUMMARY` outputs are written; omit it to keep flakes visible but
+non-fatal.
 
 ### Parallel workers and sharding
 
@@ -372,10 +376,11 @@ TEST_RUNNER_WDIO_TIMEOUT=30 TEST_RUNNER_WDIO_EMAIL=qa@example.com \
 ```
 
 `DemoUITestCase.setUpWithError` calls `DemoConfiguration.install()` before the
-first wait. That copies `timeout`, `appSwitcherLabel`, and `deepLinkScheme` into
-`XCUIKit.UITestDefaults`, so every helper in the package uses the configured
-values without importing `DemoConfiguration`. A host target that does not use
-`DemoConfiguration` can call `UITestDefaults.configure(...)` directly.
+first wait. That copies `timeout`, `appSwitcherLabel`, `deepLinkScheme`, and
+`resetStateArgument` into `XCUIKit.UITestDefaults`, so every helper in the
+package uses the configured values without importing `DemoConfiguration`. A host
+target that does not use `DemoConfiguration` can call
+`UITestDefaults.configure(...)` directly.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -659,6 +664,11 @@ Checklist for a new test:
   costs roughly 1-2 s per character on CI.
 - The App Switcher test uses normalized screen coordinates and an
   accessibility label, so re-validate it on new iOS versions and device sizes.
+  `LifecycleActions.openAppSwitcher()` waits for the card and retries once via
+  `resume()` if the drag lands on Home.
+- `LifecycleActions.terminateAndRelaunch()` removes the reset-state launch
+  argument by default, so a mid-test relaunch does not erase state the test is
+  preserving. Pass `resetState: true` when the relaunch should start clean.
 - CI disables simulator password AutoFill (`com.apple.WebUI AutoFillPasswords`)
   before the run; do the same locally if signup tests show the AutoFill sheet.
 - `setSwitch` waits for the switch value (`waitForValue("1"/"0")`) instead of
