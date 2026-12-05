@@ -657,6 +657,10 @@ Checklist for a new test:
 
 - Text entry is verified per character; long drafts are slow by design. This
   costs roughly 1-2 s per character on CI.
+- Clearing a `textView` or any field whose value contains a newline uses the
+  edit menu's Select All plus trailing-corner backspaces; single-line fields
+  keep the triple-tap path. A new `.textView` test should confirm the edit menu
+  appears in the host app's locale before relying on Select All.
 - The App Switcher test uses normalized screen coordinates and an
   accessibility label, so re-validate it on new iOS versions and device sizes.
 - CI disables simulator password AutoFill (`com.apple.WebUI AutoFillPasswords`)

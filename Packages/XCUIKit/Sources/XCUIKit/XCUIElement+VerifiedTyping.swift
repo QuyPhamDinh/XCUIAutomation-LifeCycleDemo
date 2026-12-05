@@ -42,7 +42,7 @@ public extension XCUIElement {
 
         let started = Date()
         for attempt in 1...max(1, attempts) {
-            guard clearText(timeout: timeout, pollInterval: pollInterval) else {
+            guard clearText(in: app, timeout: timeout, pollInterval: pollInterval) else {
                 reportFailure(
                     "Could not clear \(describe) before typing [\(text)]",
                     file: file,
@@ -63,7 +63,7 @@ public extension XCUIElement {
             reportMismatch("attempt-\(attempt)", expected: text, actual: fieldText)
         }
 
-        guard clearText(timeout: timeout, pollInterval: pollInterval) else {
+        guard clearText(in: app, timeout: timeout, pollInterval: pollInterval) else {
             reportFailure(
                 """
                 Typing [\(text)] into \(describe) did not match and the field \
@@ -177,21 +177,56 @@ public extension XCUIElement {
 
     // MARK: - Clearing
 
-    /// Selects the field contents with a triple tap and deletes them.
+    /// Clears the field's contents.
     ///
-    /// Falling back to one delete per character covers fields where the triple
-    /// tap did not select everything.
-    private func clearText(timeout: TimeInterval, pollInterval: TimeInterval) -> Bool {
+    /// Single-line fields keep the proven triple-tap path unchanged. A text
+    /// view or any value containing a newline instead tries Select All from the
+    /// edit menu, then backspaces from a caret placed at the field's trailing
+    /// corner. The triple tap only selects one paragraph, so it cannot clear a
+    /// multi-line value on its own.
+    private func clearText(
+        in app: XCUIApplication,
+        timeout: TimeInterval,
+        pollInterval: TimeInterval
+    ) -> Bool {
         guard let current = fieldText, !current.isEmpty else { return true }
 
-        tap(withNumberOfTaps: 3, numberOfTouches: 1)
-        typeText(XCUIKeyboardKey.delete.rawValue)
-        if Wait.until(timeout: timeout, pollInterval: pollInterval, isFieldEmpty) {
-            return true
+        if elementType != .textView && !current.contains("\n") {
+            tap(withNumberOfTaps: 3, numberOfTouches: 1)
+            typeText(XCUIKeyboardKey.delete.rawValue)
+            if Wait.until(timeout: timeout, pollInterval: pollInterval, isFieldEmpty) {
+                return true
+            }
+
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+            return Wait.until(timeout: timeout, pollInterval: pollInterval, isFieldEmpty)
         }
 
-        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        return Wait.until(timeout: timeout, pollInterval: pollInterval, isFieldEmpty)
+        // Gated multi-line path: long-press to open the edit menu and select
+        // the whole value, which the triple tap cannot do across paragraphs.
+        press(forDuration: 1.0)
+        let selectAll = app.menuItems["Select All"].firstMatch
+        if selectAll.waitForExistence(timeout: min(2, timeout)), selectAll.isHittable {
+            selectAll.tap()
+            typeText(XCUIKeyboardKey.delete.rawValue)
+            if Wait.until(timeout: min(timeout, 2), pollInterval: pollInterval, isFieldEmpty) {
+                return true
+            }
+        }
+
+        // If the edit menu never appeared (or Select All did not stick), place
+        // the caret at the trailing corner and delete everything before it.
+        // Padded and rounded fields can miss the exact edge, so inset to 90%.
+        let endInset = coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9))
+        for _ in 0..<3 {
+            guard let remaining = fieldText, !remaining.isEmpty else { return true }
+            endInset.tap()
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.count))
+            if Wait.until(timeout: timeout, pollInterval: pollInterval, isFieldEmpty) {
+                return true
+            }
+        }
+        return isFieldEmpty()
     }
 
     private func isFieldEmpty() -> Bool {
