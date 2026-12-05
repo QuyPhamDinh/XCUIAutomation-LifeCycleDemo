@@ -1,5 +1,6 @@
 import XCTest
 import XCUIAutomation
+import XCUIKit
 
 @MainActor
 final class LoginTests: DemoUITestCase {
@@ -7,10 +8,9 @@ final class LoginTests: DemoUITestCase {
         let login = LoginScreen(app: app)
         XCTAssertTrue(login.open(), "Login screen did not appear")
         XCTAssertTrue(login.login(), "Login submission failed")
-        let alert = AlertComponent(app: app)
-        XCTAssertTrue(alert.waitForExistence(), "Expected alert did not appear")
-        XCTAssertTrue(alert.title.contains("Success"), "Unexpected alert: \(alert.title)")
-        XCTAssertTrue(alert.dismiss(), "Could not dismiss alert")
-        XCTAssertTrue(alert.waitForDismissal(), "Alert did not dismiss")
+        XCTAssertTrue(
+            AlertComponent(app: app).expectAndDismiss(titleContaining: "Success"),
+            "Login did not show the expected success alert"
+        )
     }
 }

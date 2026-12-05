@@ -1,10 +1,15 @@
 import Foundation
+import XCUIKit
 
 /// Shared values for the demo app.
 ///
 /// Every value can be overridden with a test-runner environment variable, so
 /// the same suite can target another environment (or a local build) without a
 /// code change. Unset or empty variables keep the demo defaults.
+///
+/// `XCUIKit` deliberately does not read these variables; it exposes
+/// `UITestDefaults` instead. ``install()`` pushes the resolved values into
+/// those defaults once per test process.
 nonisolated enum DemoConfiguration {
     private static let environment = ProcessInfo.processInfo.environment
 
@@ -52,6 +57,19 @@ nonisolated enum DemoConfiguration {
     /// (`WDIO_RESET_ARGUMENT`, default `-UITestResetState`).
     static var resetStateArgument: String {
         string("WDIO_RESET_ARGUMENT", fallback: "-UITestResetState")
+    }
+
+    /// Pushes the environment-backed values into `XCUIKit`.
+    ///
+    /// Called once from `DemoUITestCase.setUpWithError`, before any helper
+    /// waits or lifecycle actions run. Idempotent, so a suite that calls it
+    /// again is harmless.
+    static func install() {
+        UITestDefaults.configure(
+            timeout: timeout,
+            appSwitcherLabel: appSwitcherLabel,
+            deepLinkScheme: deepLinkScheme
+        )
     }
 
     private static func string(_ key: String, fallback: String) -> String {

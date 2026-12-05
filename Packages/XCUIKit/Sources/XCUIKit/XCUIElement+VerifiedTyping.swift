@@ -2,7 +2,7 @@ import XCTest
 import XCUIAutomation
 
 @MainActor
-extension XCUIElement {
+public extension XCUIElement {
     /// Types `text` as a single value, verifies what the field reports, and
     /// clears and retries when the value did not land.
     ///
@@ -25,7 +25,7 @@ extension XCUIElement {
         _ text: String,
         in app: XCUIApplication,
         attempts: Int = 3,
-        timeout: TimeInterval = DemoConfiguration.timeout,
+        timeout: TimeInterval = UITestDefaults.timeout,
         pollInterval: TimeInterval = 0.25,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -98,7 +98,7 @@ extension XCUIElement {
     @discardableResult
     func typeTextWithPacing(
         _ text: String,
-        timeoutPerCharacter: TimeInterval = DemoConfiguration.timeout,
+        timeoutPerCharacter: TimeInterval = UITestDefaults.timeout,
         pollInterval: TimeInterval = 0.25,
         alreadyFocused: Bool = false,
         file: StaticString = #filePath,

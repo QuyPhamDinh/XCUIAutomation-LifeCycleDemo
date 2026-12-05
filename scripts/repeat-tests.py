@@ -9,6 +9,12 @@ Usage:
     python3 scripts/repeat-tests.py --plan Smoke --iterations 5
     python3 scripts/repeat-tests.py --only-testing LoginTests --iterations 5
     python3 scripts/repeat-tests.py --build --plan All --iterations 3
+    python3 scripts/repeat-tests.py --project Other.xcodeproj \
+        --scheme Other --target OtherUITests --plan Smoke
+
+The project, scheme, and UI test target default to this repository so the
+existing Makefile target keeps working, and can be overridden for another
+Xcode project.
 """
 
 from __future__ import annotations
@@ -24,11 +30,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROJECT = ROOT / "WDIODemoAutomation.xcodeproj"
-SCHEME = "WDIODemoAutomation"
-TARGET = "WDIODemoAutomationUITests"
-DERIVED_DATA = ROOT / "build/DerivedData"
-DEFAULT_RESULTS = ROOT / "build/repeat"
+DEFAULT_PROJECT = "WDIODemoAutomation.xcodeproj"
+DEFAULT_SCHEME = "WDIODemoAutomation"
+DEFAULT_TARGET = "WDIODemoAutomationUITests"
 
 TEST_CASE = re.compile(
     r"Test Case '-\[([\w.]+) (\w+)\]' (passed|failed) "
@@ -41,12 +45,12 @@ TYPING = re.compile(
 TYPING_MODES = ("whole", "suffix-repair", "paced-fallback", "failed")
 
 
-def available_plans() -> dict[str, Path]:
-    """Discover test plans at the repository root."""
-    return {path.stem: path for path in sorted(ROOT.glob("*.xctestplan"))}
+def available_plans(project: Path) -> dict[str, Path]:
+    """Discover test plans next to the Xcode project."""
+    return {path.stem: path for path in sorted(project.parent.glob("*.xctestplan"))}
 
 
-def filters_for_plan(plan_path: Path) -> list[str]:
+def filters_for_plan(plan_path: Path, target: str = DEFAULT_TARGET) -> list[str]:
     """Read this target's ``selectedTests`` from a test plan.
 
     Plans without ``selectedTests`` (such as ``All.xctestplan``) return an empty
@@ -61,7 +65,7 @@ def filters_for_plan(plan_path: Path) -> list[str]:
     selected: list[str] = []
     for entry in payload.get("testTargets") or []:
         target_name = (entry.get("target") or {}).get("name")
-        if target_name and target_name != TARGET:
+        if target_name and target_name != target:
             continue
         selected.extend(
             test
@@ -149,14 +153,27 @@ def reset_simulator(udid: str) -> None:
         print("warning: simulator boot timed out", flush=True)
 
 
-def find_xctestrun(explicit: str | None) -> Path | None:
+def derived_data(project: Path) -> Path:
+    """Build output directory, next to the project like the default setup."""
+    return project.parent / "build/DerivedData"
+
+
+def display_path(path: Path) -> str:
+    """Show repo-relative paths when possible, absolute paths otherwise."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def find_xctestrun(explicit: str | None, project: Path) -> Path | None:
     if explicit:
         path = Path(explicit)
         return path if path.is_absolute() else ROOT / path
-    return next(iter(DERIVED_DATA.glob("Build/Products/*.xctestrun")), None)
+    return next(iter(derived_data(project).glob("Build/Products/*.xctestrun")), None)
 
 
-def build_for_testing(destination: str) -> Path:
+def build_for_testing(destination: str, project: Path, scheme: str) -> Path:
     print(f"Building for testing (destination: {destination})", flush=True)
     started = time.monotonic()
     result = run(
@@ -164,15 +181,15 @@ def build_for_testing(destination: str) -> Path:
             "xcodebuild",
             "build-for-testing",
             "-project",
-            str(PROJECT),
+            str(project),
             "-scheme",
-            SCHEME,
+            scheme,
             "-testPlan",
             "All",
             "-destination",
             destination,
             "-derivedDataPath",
-            str(DERIVED_DATA),
+            str(derived_data(project)),
         ],
         timeout=None,
     )
@@ -182,19 +199,19 @@ def build_for_testing(destination: str) -> Path:
         raise SystemExit("error: build-for-testing failed")
     print(f"Built in {time.monotonic() - started:.1f}s", flush=True)
 
-    built = find_xctestrun(None)
+    built = find_xctestrun(None, project)
     if built is None:
         raise SystemExit("error: build-for-testing produced no .xctestrun")
     return built
 
 
-def normalize_filters(filters: list[str]) -> list[str]:
+def normalize_filters(filters: list[str], target: str = DEFAULT_TARGET) -> list[str]:
     normalized = []
     for value in filters:
-        if "/" in value and not value.startswith(f"{TARGET}/"):
-            value = f"{TARGET}/{value}"
+        if "/" in value and not value.startswith(f"{target}/"):
+            value = f"{target}/{value}"
         elif "/" not in value:
-            value = f"{TARGET}/{value}"
+            value = f"{target}/{value}"
         normalized.append(f"-only-testing:{value}")
     return normalized
 
@@ -354,6 +371,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", default="All", help="Test plan to run (default: All).")
     parser.add_argument(
+        "--project",
+        default=DEFAULT_PROJECT,
+        help=f"Xcode project (default: {DEFAULT_PROJECT}).",
+    )
+    parser.add_argument(
+        "--scheme",
+        default=DEFAULT_SCHEME,
+        help=f"Xcode scheme (default: {DEFAULT_SCHEME}).",
+    )
+    parser.add_argument(
+        "--target",
+        default=DEFAULT_TARGET,
+        help=f"UI test target used for -only-testing and plan filters "
+             f"(default: {DEFAULT_TARGET}).",
+    )
+    parser.add_argument(
         "--iterations", type=int, default=5, help="Number of runs (default: 5)."
     )
     parser.add_argument(
@@ -379,40 +412,56 @@ def main() -> int:
     )
     parser.add_argument(
         "--result-dir",
-        default=str(DEFAULT_RESULTS),
-        help="Where to write result bundles and logs (default: build/repeat).",
+        default=None,
+        help="Where to write result bundles and logs "
+             "(default: <project dir>/build/repeat).",
     )
     args = parser.parse_args()
 
     if args.iterations < 1:
         raise SystemExit("error: --iterations must be at least 1")
 
-    plans = available_plans()
+    project = Path(args.project)
+    if not project.is_absolute():
+        project = ROOT / project
+    if not project.exists():
+        raise SystemExit(f"error: Xcode project not found: {project}")
+
+    plans = available_plans(project)
     if args.plan not in plans:
         raise SystemExit(
             f"error: unknown plan {args.plan!r} "
             f"(choose from {', '.join(plans)})"
         )
-    plan_filters = filters_for_plan(plans[args.plan])
+    plan_filters = filters_for_plan(plans[args.plan], args.target)
 
     destination = resolve_destination(args.destination)
 
-    xctestrun = find_xctestrun(args.xctestrun)
+    xctestrun = find_xctestrun(args.xctestrun, project)
     if args.build or xctestrun is None:
-        xctestrun = build_for_testing(destination)
+        xctestrun = build_for_testing(destination, project, args.scheme)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    result_root = Path(args.result_dir) / f"{args.plan}-{stamp}"
+    if args.result_dir:
+        result_dir = Path(args.result_dir)
+        if not result_dir.is_absolute():
+            result_dir = ROOT / result_dir
+    else:
+        result_dir = project.parent / "build/repeat"
+    result_root = result_dir / f"{args.plan}-{stamp}"
     result_root.mkdir(parents=True, exist_ok=True)
 
-    only = normalize_filters([*plan_filters, *args.only_testing])
+    only = normalize_filters([*plan_filters, *args.only_testing], args.target)
     print(f"Plan: {args.plan}")
+    print(f"Project: {project}")
+    print(f"Scheme: {args.scheme}")
+    print(f"Target: {args.target}")
     print(f"Destination: {destination}")
     print(f"xctestrun: {xctestrun}")
     print(f"Runs: {args.iterations}")
     if only:
         print(f"Filter: {' '.join(only)}")
-    print(f"Results: {result_root.relative_to(ROOT)}\n")
+    print(f"Results: {display_path(result_root)}\n")
     sys.stdout.flush()
 
     udid = destination_udid(destination)

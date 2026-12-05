@@ -9,11 +9,11 @@ import Foundation
 /// timeout can expire before its first evaluation on a loaded CI simulator
 /// because each evaluation needs an accessibility snapshot.
 @MainActor
-enum Wait {
+public enum Wait {
     /// Evaluates `condition` immediately, then every `pollInterval` seconds
     /// until it returns `true` or `timeout` elapses.
-    static func until(
-        timeout: TimeInterval = DemoConfiguration.timeout,
+    public static func until(
+        timeout: TimeInterval = UITestDefaults.timeout,
         pollInterval: TimeInterval = 0.25,
         _ condition: () -> Bool
     ) -> Bool {

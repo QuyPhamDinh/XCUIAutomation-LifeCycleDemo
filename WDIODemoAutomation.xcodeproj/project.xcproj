@@ -10,6 +10,9 @@
       "Base",
     ],
   },
+  "packages": [
+    { "kind": "local", "path": "Packages/XCUIKit" },
+  ],
   "files": [
     { "kind": "folder", "path": "LifeCycleDemo", "target-membership": [ "LifeCycleDemo" ] },
     { "kind": "folder", "path": "WDIODemoAutomationUITests", "target-membership": [ "WDIODemoAutomationUITests" ] },
@@ -101,6 +104,16 @@
       "test-host-target": "LifeCycleDemo",
       "dependencies": [
         "LifeCycleDemo",
+        { "kind": "package", "package": "XCUIKit", "product-name": "XCUIKit" },
+      ],
+      "package-product-members": [
+        {
+          "package": "XCUIKit",
+          "product-name": "XCUIKit",
+          "build-phase": {
+            "build-phase": "frameworks",
+          },
+        },
       ],
       "build-phases": [
         "compile-sources",

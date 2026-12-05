@@ -1,5 +1,6 @@
 import XCTest
 import XCUIAutomation
+import XCUIKit
 
 @MainActor
 final class SignupTests: DemoUITestCase {
@@ -11,10 +12,9 @@ final class SignupTests: DemoUITestCase {
             login.signUp(email: email, password: DemoConfiguration.password, confirm: DemoConfiguration.password),
             "Signup submission failed for \(email)"
         )
-        let alert = AlertComponent(app: app)
-        XCTAssertTrue(alert.waitForExistence(), "Expected alert did not appear")
-        XCTAssertTrue(alert.title.contains("Signed Up"), "Unexpected alert: \(alert.title)")
-        XCTAssertTrue(alert.dismiss(), "Could not dismiss alert")
-        XCTAssertTrue(alert.waitForDismissal(), "Alert did not dismiss")
+        XCTAssertTrue(
+            AlertComponent(app: app).expectAndDismiss(titleContaining: "Signed Up"),
+            "Signup did not show the expected confirmation alert"
+        )
     }
 }

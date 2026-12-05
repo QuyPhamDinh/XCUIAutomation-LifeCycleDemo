@@ -1,16 +1,18 @@
 import XCTest
 import XCUIAutomation
 
-@MainActor
-extension XCUIElement {
+public extension XCUIElement {
     /// Waits until the element exists and is hittable within `timeout`.
-    func waitForHittable(timeout: TimeInterval = DemoConfiguration.timeout) -> Bool {
+    @MainActor
+    func waitForHittable(timeout: TimeInterval = UITestDefaults.timeout) -> Bool {
         Wait.until(timeout: timeout) { self.exists && self.isHittable }
     }
 
+    /// Waits for the element to become hittable, then taps it.
+    @MainActor
     @discardableResult
     func tapWhenReady(
-        timeout: TimeInterval = DemoConfiguration.timeout,
+        timeout: TimeInterval = UITestDefaults.timeout,
         message: String = "Element did not become hittable",
         file: StaticString = #filePath,
         line: UInt = #line
@@ -23,12 +25,14 @@ extension XCUIElement {
         return true
     }
 
-    /// Waits for the element to appear, scrolls `container` upward until it is hittable, then taps it.
+    /// Waits for the element to appear, scrolls `container` upward until it is
+    /// hittable, then taps it.
+    @MainActor
     @discardableResult
     func scrollToAndTap(
         in container: XCUIElement,
         maxSwipes: Int = 4,
-        timeout: TimeInterval = DemoConfiguration.timeout,
+        timeout: TimeInterval = UITestDefaults.timeout,
         message: String = "Element was not reachable",
         file: StaticString = #filePath,
         line: UInt = #line
