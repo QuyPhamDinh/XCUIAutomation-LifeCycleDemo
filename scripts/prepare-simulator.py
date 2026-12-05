@@ -807,6 +807,12 @@ def main() -> int:
     bundle_id = args.bundle_id or pin_data.get("bundle_id") or DEFAULT_BUNDLE_ID
     app_url = args.app_url or pin_data.get("app_url") or APP_URL
     app_sha256 = args.app_sha256 or pin_data.get("app_sha256") or APP_SHA256
+    if app_url != APP_URL and not (args.app_sha256 or pin_data.get("app_sha256")):
+        raise SystemExit(
+            "error: a custom app URL needs its own checksum; pass "
+            "--app-sha256 (or set 'app_sha256' in the pin). Refusing to "
+            "verify a different archive against the pinned WDIO hash."
+        )
     device_prefix = args.device_prefix or pin_data.get("device_prefix")
     if not device_prefix:
         # An iPad pin without an explicit device_prefix should still select an

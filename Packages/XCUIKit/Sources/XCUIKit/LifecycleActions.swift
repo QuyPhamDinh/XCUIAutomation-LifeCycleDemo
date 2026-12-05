@@ -63,6 +63,15 @@ public struct LifecycleActions {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
+        guard !appSwitcherLabel.isEmpty else {
+            XCTFail(
+                "appSwitcherLabel is empty; call UITestDefaults.configure(appSwitcherLabel:) "
+                    + "or pass appSwitcherLabel: to LifecycleActions",
+                file: file,
+                line: line
+            )
+            return false
+        }
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let card = springboard.otherElements.matching(
             NSPredicate(format: "label CONTAINS[c] %@", appSwitcherLabel)

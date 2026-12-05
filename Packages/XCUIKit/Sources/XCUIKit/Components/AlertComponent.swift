@@ -2,8 +2,31 @@ import XCTest
 import XCUIAutomation
 
 /// A button on a system alert dialog.
-public enum AlertButton: String {
-    case ok = "OK"
+///
+/// This is a string-backed value type rather than a closed enum, so a host app
+/// can dismiss any title without editing `XCUIKit`:
+///
+/// ```swift
+/// AlertComponent(app: app).dismiss(button: "Cancel")
+/// AlertComponent(app: app).expectAndDismiss(titleContaining: "Delete?", button: "Delete")
+/// ```
+public struct AlertButton: RawRepresentable, ExpressibleByStringLiteral, Hashable, Sendable {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ title: String) {
+        self.rawValue = title
+    }
+
+    public init(stringLiteral value: String) {
+        self.rawValue = value
+    }
+
+    /// The standard "OK" button.
+    public static let ok = AlertButton("OK")
 }
 
 /// An alert or confirmation dialog.

@@ -254,7 +254,9 @@ python3 scripts/repeat-tests.py \
 
 The `make repeat` target forwards `PROJECT`, `SCHEME`, and `TARGET`, so
 `make repeat PROJECT=Other.xcodeproj SCHEME=Other TARGET=OtherUITests PLAN=Smoke`
-does the same thing.
+does the same thing. Test plans and `build/DerivedData` are discovered next to
+the supplied project; pass an absolute path (or a path relative to the repo
+root) when the project lives outside this checkout.
 
 Tests slower than `--budget` seconds (default 60) are marked with ⚠ in the
 table and listed in `overBudget`. A budget breach is a warning, not a failure,
@@ -503,7 +505,9 @@ Presence checks use XCTest's `waitForExistence`/`waitForNonExistence`.
   helpers) belong in `Packages/XCUIKit`. App-specific fragments stay in
   `Screens/Components`. For the common "assert title, dismiss, wait" flow, use
   `AlertComponent.expectAndDismiss(titleContaining:)` instead of repeating the
-  four steps.
+  four steps. `AlertButton` is string-backed, so `dismiss(button: "Cancel")` and
+  `expectAndDismiss(titleContaining: "Delete?", button: "Delete")` work without
+  adding cases to `XCUIKit`.
 - Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
   `XCTAssertEqual` plus a message.
 - Avoid `sleep`; use `waitForExistence`, `waitForHittable`, `waitForValue`, or
@@ -766,6 +770,10 @@ CLI flags win over the pin. `prepare-simulator.py` accepts:
 | `--bundle-id` | `org.wdiodemoapp` | Bundle ID the installed `.app` must report |
 | `--app-url` | pinned WDIO v2.2.0 archive | App archive to download |
 | `--app-sha256` | pinned WDIO SHA-256 | Expected archive checksum |
+
+A custom `--app-url` (or a pin's `app_url`) must be paired with its own
+`--app-sha256` (or `app_sha256`); the script refuses to verify a different
+archive against the pinned WDIO hash.
 
 For example, to prepare an iPad with a different build:
 

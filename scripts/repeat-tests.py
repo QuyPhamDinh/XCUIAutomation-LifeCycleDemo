@@ -33,8 +33,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECT = "WDIODemoAutomation.xcodeproj"
 DEFAULT_SCHEME = "WDIODemoAutomation"
 DEFAULT_TARGET = "WDIODemoAutomationUITests"
-DERIVED_DATA = ROOT / "build/DerivedData"
-DEFAULT_RESULTS = ROOT / "build/repeat"
 
 TEST_CASE = re.compile(
     r"Test Case '-\[([\w.]+) (\w+)\]' (passed|failed) "
@@ -47,9 +45,9 @@ TYPING = re.compile(
 TYPING_MODES = ("whole", "suffix-repair", "paced-fallback", "failed")
 
 
-def available_plans() -> dict[str, Path]:
-    """Discover test plans at the repository root."""
-    return {path.stem: path for path in sorted(ROOT.glob("*.xctestplan"))}
+def available_plans(project: Path) -> dict[str, Path]:
+    """Discover test plans next to the Xcode project."""
+    return {path.stem: path for path in sorted(project.parent.glob("*.xctestplan"))}
 
 
 def filters_for_plan(plan_path: Path, target: str = DEFAULT_TARGET) -> list[str]:
@@ -155,11 +153,24 @@ def reset_simulator(udid: str) -> None:
         print("warning: simulator boot timed out", flush=True)
 
 
-def find_xctestrun(explicit: str | None) -> Path | None:
+def derived_data(project: Path) -> Path:
+    """Build output directory, next to the project like the default setup."""
+    return project.parent / "build/DerivedData"
+
+
+def display_path(path: Path) -> str:
+    """Show repo-relative paths when possible, absolute paths otherwise."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def find_xctestrun(explicit: str | None, project: Path) -> Path | None:
     if explicit:
         path = Path(explicit)
         return path if path.is_absolute() else ROOT / path
-    return next(iter(DERIVED_DATA.glob("Build/Products/*.xctestrun")), None)
+    return next(iter(derived_data(project).glob("Build/Products/*.xctestrun")), None)
 
 
 def build_for_testing(destination: str, project: Path, scheme: str) -> Path:
@@ -178,7 +189,7 @@ def build_for_testing(destination: str, project: Path, scheme: str) -> Path:
             "-destination",
             destination,
             "-derivedDataPath",
-            str(DERIVED_DATA),
+            str(derived_data(project)),
         ],
         timeout=None,
     )
@@ -188,7 +199,7 @@ def build_for_testing(destination: str, project: Path, scheme: str) -> Path:
         raise SystemExit("error: build-for-testing failed")
     print(f"Built in {time.monotonic() - started:.1f}s", flush=True)
 
-    built = find_xctestrun(None)
+    built = find_xctestrun(None, project)
     if built is None:
         raise SystemExit("error: build-for-testing produced no .xctestrun")
     return built
@@ -401,8 +412,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--result-dir",
-        default=str(DEFAULT_RESULTS),
-        help="Where to write result bundles and logs (default: build/repeat).",
+        default=None,
+        help="Where to write result bundles and logs "
+             "(default: <project dir>/build/repeat).",
     )
     args = parser.parse_args()
 
@@ -415,7 +427,7 @@ def main() -> int:
     if not project.exists():
         raise SystemExit(f"error: Xcode project not found: {project}")
 
-    plans = available_plans()
+    plans = available_plans(project)
     if args.plan not in plans:
         raise SystemExit(
             f"error: unknown plan {args.plan!r} "
@@ -425,14 +437,17 @@ def main() -> int:
 
     destination = resolve_destination(args.destination)
 
-    xctestrun = find_xctestrun(args.xctestrun)
+    xctestrun = find_xctestrun(args.xctestrun, project)
     if args.build or xctestrun is None:
         xctestrun = build_for_testing(destination, project, args.scheme)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    result_dir = Path(args.result_dir)
-    if not result_dir.is_absolute():
-        result_dir = ROOT / result_dir
+    if args.result_dir:
+        result_dir = Path(args.result_dir)
+        if not result_dir.is_absolute():
+            result_dir = ROOT / result_dir
+    else:
+        result_dir = project.parent / "build/repeat"
     result_root = result_dir / f"{args.plan}-{stamp}"
     result_root.mkdir(parents=True, exist_ok=True)
 
@@ -446,7 +461,7 @@ def main() -> int:
     print(f"Runs: {args.iterations}")
     if only:
         print(f"Filter: {' '.join(only)}")
-    print(f"Results: {result_root.relative_to(ROOT)}\n")
+    print(f"Results: {display_path(result_root)}\n")
     sys.stdout.flush()
 
     udid = destination_udid(destination)
