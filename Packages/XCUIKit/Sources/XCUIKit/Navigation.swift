@@ -25,7 +25,15 @@ public extension TabScreen {
     @discardableResult
     func open(file: StaticString = #filePath, line: UInt = #line) -> Bool {
         guard TabBar<Tab>(app: app).open(tab, file: file, line: line) else { return false }
-        return waitForReady()
+        guard waitForReady() else {
+            XCTFail(
+                "\(Self.self) did not become ready after selecting tab \(tab.rawValue)",
+                file: file,
+                line: line
+            )
+            return false
+        }
+        return true
     }
 }
 

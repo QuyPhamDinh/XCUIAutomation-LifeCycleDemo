@@ -255,10 +255,13 @@ def leading_comments(text: str, func_start: int) -> str:
                 in_block = False
             continue
         if stripped.endswith("*/"):
-            in_block = True
             collected.append(stripped)
+            # A single-line /* ... */ must not open block mode; only a closing
+            # marker without its opener means the block continues upward.
+            if "/*" not in stripped:
+                in_block = True
             continue
-        if not stripped or stripped.startswith(("//", "/*", "*")):
+        if not stripped or stripped.startswith(("//", "/*", "*", "@")):
             collected.append(stripped)
             continue
         break
