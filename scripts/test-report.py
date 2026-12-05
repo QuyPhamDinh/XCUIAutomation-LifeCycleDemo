@@ -290,6 +290,13 @@ def main() -> int:
              "not failed. 0 disables the check (default: 60).",
     )
     parser.add_argument(
+        "--max-flake-rate",
+        type=float,
+        default=None,
+        help="Fail (exit 1) if the overall flake rate percentage exceeds this "
+             "value. Reports are still written (default: no limit).",
+    )
+    parser.add_argument(
         "--output", help="Directory for report.md and report.json.",
     )
     parser.add_argument(
@@ -418,6 +425,14 @@ def main() -> int:
     if args.github_summary:
         with open(args.github_summary, "a") as summary_file:
             summary_file.write(report + "\n")
+
+    if args.max_flake_rate is not None and flake_rate > args.max_flake_rate:
+        print(
+            f"error: flake rate {flake_rate:.1f}% exceeds "
+            f"--max-flake-rate {args.max_flake_rate:g}%",
+            file=sys.stderr,
+        )
+        return 1
 
     return 0
 

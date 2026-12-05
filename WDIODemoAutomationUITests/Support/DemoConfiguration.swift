@@ -68,7 +68,8 @@ nonisolated enum DemoConfiguration {
         UITestDefaults.configure(
             timeout: timeout,
             appSwitcherLabel: appSwitcherLabel,
-            deepLinkScheme: deepLinkScheme
+            deepLinkScheme: deepLinkScheme,
+            resetStateArgument: resetStateArgument
         )
     }
 
