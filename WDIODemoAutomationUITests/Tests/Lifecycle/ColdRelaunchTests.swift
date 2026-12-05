@@ -1,5 +1,6 @@
 import XCTest
 import XCUIAutomation
+import XCUIKit
 
 @MainActor
 final class ColdRelaunchTests: DemoUITestCase {

@@ -1,5 +1,6 @@
 import XCTest
 import XCUIAutomation
+import XCUIKit
 
 @MainActor
 struct FormsScreen: TabScreen {
@@ -17,7 +18,7 @@ struct FormsScreen: TabScreen {
     let app: XCUIApplication
     var tab: AppTab { .forms }
 
-    var screen: XCUIElement { app.descendants(matching: .any)[Identifier.screen] }
+    var screen: XCUIElement { anyElement(Identifier.screen) }
     var input: XCUIElement { app.textFields[Identifier.textInput] }
     var toggle: XCUIElement { app.switches[Identifier.toggle] }
 
@@ -47,7 +48,7 @@ struct FormsScreen: TabScreen {
 
     @discardableResult
     func setSwitch(_ on: Bool, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard toggle.waitForHittable(timeout: DemoConfiguration.timeout) else {
+        guard toggle.waitForHittable() else {
             XCTFail("Switch did not become hittable", file: file, line: line)
             return false
         }
@@ -55,7 +56,7 @@ struct FormsScreen: TabScreen {
             toggle.tap()
         }
         let expectedValue = on ? Self.switchOnValue : Self.switchOffValue
-        guard toggle.waitForValue(expectedValue, timeout: DemoConfiguration.timeout) else {
+        guard toggle.waitForValue(expectedValue) else {
             XCTFail("Switch did not turn \(on ? "on" : "off")", file: file, line: line)
             return false
         }

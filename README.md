@@ -13,13 +13,18 @@ resume through the iOS App Switcher.
 | Layer | Location | Responsibility |
 |---|---|---|
 | Tests | `WDIODemoAutomationUITests/Tests` | User journeys and outcome assertions |
-| Screens | `.../Screens` | Screen state, actions, identifiers (`FormsScreen`, `LoginScreen`) |
-| Components | `.../Screens/Components` | Reusable fragments (`TabBar`, `AlertComponent`) |
-| Support | `.../Support` | Configuration, base test case, lifecycle actions, wait/typing helpers |
+| Screens | `.../Screens` | Screen state, actions, identifiers (`FormsScreen`, `LoginScreen`), app tabs |
+| Components | `.../Screens/Components` | App-specific fragments (none today; generic `TabBar`/`AlertComponent` live in `XCUIKit`) |
+| Support | `.../Support` | Demo configuration, base test case, test data, deep-link conveniences |
+| XCUIKit | `Packages/XCUIKit` | Reusable waits, screen/tab/deep-link protocols, typing, lifecycle, tab bar, alerts |
 
 Tests never query raw elements directly; they go through a screen or component.
 The app under test is launched by bundle identifier, so it must be installed on
 the target simulator before the suite runs.
+
+`XCUIKit` is a local Swift package with no dependency on `DemoConfiguration` or
+`AppTab`. It can be copied or referenced by another Xcode project, or promoted
+to its own repository, without editing the helpers.
 
 ## Requirements
 
@@ -69,14 +74,15 @@ the target simulator before the suite runs.
 
 ```
 WDIODemoAutomation.xcodeproj/     scheme + shared test plans
+Packages/XCUIKit/                 local Swift package with reusable UI-test primitives
+  Sources/XCUIKit/                Wait, Screen, TabScreen, DeepLinkScreen, typing,
+                                  lifecycle actions, generic TabBar, AlertComponent
 WDIODemoAutomationUITests/
   Tests/Authentication/           LoginTests, SignupTests
   Tests/Lifecycle/                ColdRelaunchTests, WarmResumeTests
-  Screens/                        FormsScreen, LoginScreen
-  Screens/Components/             TabBar, AlertComponent
-  Support/                        DemoConfiguration, DemoUITestCase,
-                                  Screen + Navigation, TestData,
-                                  LifecycleActions, XCUIElement extensions
+  Screens/                        FormsScreen, LoginScreen, AppTab
+  Support/                        DemoConfiguration, DemoUITestCase, TestData,
+                                  DemoNavigation (app deep-link convenience)
 LifeCycleDemo/                    placeholder host app (not under test)
 All.xctestplan / Smoke.xctestplan / Lifecycle.xctestplan
 ci/simulator.json                 pinned CI device + runtime
@@ -87,6 +93,40 @@ scripts/test-report.py            xcresult summary + budget warnings
 Makefile                          local runner
 .github/workflows/ios-ui-tests.yml
 ```
+
+## Reusing XCUIKit
+
+`Packages/XCUIKit` has no app-specific types. To use it from another Xcode
+project, add the package as a local package reference and link the `XCUIKit`
+product into the UI test target, then import it:
+
+```swift
+import XCUIKit
+
+enum AppTab: String { case home = "Home" }
+
+struct HomeScreen: TabScreen {
+    let app: XCUIApplication
+    var tab: AppTab { .home }
+    var screen: XCUIElement { anyElement("Home-screen") }
+}
+```
+
+At process startup, configure the package defaults (or let the host's
+`DemoConfiguration`-equivalent call this):
+
+```swift
+UITestDefaults.configure(
+    timeout: 15,
+    appSwitcherLabel: "MyApp",
+    deepLinkScheme: "myapp"
+)
+```
+
+The package's `TabBar`, `AlertComponent`, `Wait`, screen protocols, typing
+helpers, and `LifecycleActions` then work without edits. `DeepLinkRoute` takes
+an explicit scheme so it stays app-agnostic; add a small extension when the
+host wants a default.
 
 ## Test suite
 
@@ -202,6 +242,20 @@ script change. A plan without `selectedTests` (such as `All.xctestplan`) runs
 the whole suite. `--build` still builds the shared `All` `.xctestrun`; the plan
 filters are applied per iteration with `-only-testing`.
 
+`--project`, `--scheme`, and `--target` default to this repository's values and
+can point the same harness at another Xcode project. `--target` also selects
+which `testTargets[].selectedTests` entry the plan filter comes from:
+
+```bash
+python3 scripts/repeat-tests.py \
+  --project Other.xcodeproj --scheme Other --target OtherUITests \
+  --plan Smoke --iterations 3
+```
+
+The `make repeat` target forwards `PROJECT`, `SCHEME`, and `TARGET`, so
+`make repeat PROJECT=Other.xcodeproj SCHEME=Other TARGET=OtherUITests PLAN=Smoke`
+does the same thing.
+
 Tests slower than `--budget` seconds (default 60) are marked with ⚠ in the
 table and listed in `overBudget`. A budget breach is a warning, not a failure,
 so slow tests stay visible without failing the run. Pass `--budget 0` to
@@ -280,8 +334,10 @@ artifact, so a refresh is a copy away.
 
 The build downloads, verifies, and extracts the WDIO app once (cached by the
 release SHA-256) and ships it in the same tarball as the `.xctestrun` and test
-products. Each shard installs it with `prepare-simulator.py --app-path`, so no
-shard spends minutes on the same `curl`/`ditto` work.
+products. Each shard installs it with `prepare-simulator.py --app-path
+build/app --bundle-id "$APP_BUNDLE_ID"`, so no shard spends minutes on the same
+`curl`/`ditto` work. The build cache key hashes `Packages` as well as the Xcode
+project and test sources, so editing `XCUIKit` rebuilds the test bundle.
 
 A manual dispatch with `mode: parallel` still runs the single-runner control
 experiment instead of the shard matrix. `shards` and `workers` control the
@@ -313,6 +369,12 @@ TEST_RUNNER_WDIO_TIMEOUT=30 TEST_RUNNER_WDIO_EMAIL=qa@example.com \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro Max'
 ```
 
+`DemoUITestCase.setUpWithError` calls `DemoConfiguration.install()` before the
+first wait. That copies `timeout`, `appSwitcherLabel`, and `deepLinkScheme` into
+`XCUIKit.UITestDefaults`, so every helper in the package uses the configured
+values without importing `DemoConfiguration`. A host target that does not use
+`DemoConfiguration` can call `UITestDefaults.configure(...)` directly.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `WDIO_BUNDLE_ID` | `org.wdiodemoapp` | Target app bundle ID |
@@ -329,7 +391,7 @@ production secrets.
 
 ### Typing and simulator locale
 
-`typeTextVerified` (`Support/XCUIElement+VerifiedTyping.swift`) is the default
+`typeTextVerified` (`Packages/XCUIKit/Sources/XCUIKit/XCUIElement+VerifiedTyping.swift`) is the default
 path for every field. It waits for the keyboard to exist, types the whole value
 in one `typeText` call, and reads `value` back. On a mismatch it clears the
 field and retries, three attempts by default. If all attempts miss, it clears
@@ -407,32 +469,41 @@ sessions (`Failed to synthesize event: Timed out`, including taps outside
 typing). Shut down and boot the device, or use `--reset-simulator`, before
 rerunning; it is not a typing failure.
 
-All custom polling goes through `Wait.until` (`Support/Wait.swift`), including
-`waitForHittable`, `waitForValue`, the app lifecycle checks, and typed-prefix
-verification. Presence checks use XCTest's `waitForExistence`/
-`waitForNonExistence`.
+All custom polling goes through `Wait.until`
+(`Packages/XCUIKit/Sources/XCUIKit/Wait.swift`), including `waitForHittable`,
+`waitForValue`, the app lifecycle checks, and typed-prefix verification.
+Presence checks use XCTest's `waitForExistence`/`waitForNonExistence`.
 
 ## Conventions
 
 - Every screen is a `@MainActor` struct taking `XCUIApplication`, conforming to
-  `Screen` (`Support/Screen.swift`) and exposing:
+  `Screen` (`Packages/XCUIKit/Sources/XCUIKit/Screen.swift`) and exposing:
   - `screen` plus `waitForReady()`,
   - internal `Identifier` constants so tests and components can reuse them
     instead of duplicating selector literals,
   - actions returning `Bool` and calling `XCTFail` with the caller's
     `#filePath`/`#line`.
-- A bottom-tab screen conforms to `TabScreen` (`Support/Navigation.swift`) and
-  adds `tab`, which supplies `open()`. A pushed view or modal sheet conforms
-  only to `Screen`: it is entered through a parent action, and that action waits
-  for the destination's `waitForReady()`. No fake `AppTab` cases are needed.
+- `Screen.anyElement(_:)` returns `app.descendants(matching: .any)[identifier]`,
+  so a screen does not repeat that expression for every identifier.
+- A bottom-tab screen conforms to `TabScreen` and adds `tab`. `TabScreen` is
+  generic over `Tab: RawRepresentable where Tab.RawValue == String`, so the app
+  supplies its own `AppTab` enum (`Screens/AppTab.swift`) and `XCUIKit` never
+  needs a case for it. A pushed view or modal sheet conforms only to `Screen`:
+  it is entered through a parent action, and that action waits for the
+  destination's `waitForReady()`. No fake `AppTab` cases are needed.
 - A screen reached by URL conforms to `DeepLinkScreen` and supplies
   `deepLinkURL`; `openViaDeepLink()` launches the app with that route.
-  `DeepLinkRoute` builds scheme/host/path URLs consistently.
+  `DeepLinkRoute(scheme:host:path:)` builds URLs consistently; this app adds a
+  `DemoNavigation` convenience initializer that supplies
+  `DemoConfiguration.deepLinkScheme`.
 - Tests call `open()`, `openViaDeepLink()`, or `waitForReady()`; do not wait on
   a screen's `screen` element directly. If readiness means more than the anchor,
   override `waitForReady` in that screen so every test picks up the change.
-- Reusable UI fragments (tab bar, alerts, keyboards) belong in
-  `Screens/Components`.
+- Reusable UI fragments (`TabBar`, `AlertComponent`, typing and lifecycle
+  helpers) belong in `Packages/XCUIKit`. App-specific fragments stay in
+  `Screens/Components`. For the common "assert title, dismiss, wait" flow, use
+  `AlertComponent.expectAndDismiss(titleContaining:)` instead of repeating the
+  four steps.
 - Tests only use screens/components and assert outcomes with `XCTAssertTrue`/
   `XCTAssertEqual` plus a message.
 - Avoid `sleep`; use `waitForExistence`, `waitForHittable`, `waitForValue`, or
@@ -465,6 +536,7 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    // WDIODemoAutomationUITests/Screens/HomeScreen.swift
    import XCTest
    import XCUIAutomation
+   import XCUIKit
 
    @MainActor
    struct HomeScreen: TabScreen {
@@ -476,10 +548,14 @@ Worked example: add a Home test that verifies the demo tagline is visible.
        let app: XCUIApplication
        var tab: AppTab { .home }
 
-       var screen: XCUIElement { app.descendants(matching: .any)[Identifier.screen] }
+       var screen: XCUIElement { anyElement(Identifier.screen) }
        var tagline: XCUIElement { app.staticTexts[Identifier.tagline] }
    }
    ```
+
+   `TabScreen` infers its generic `Tab` from `var tab: AppTab`; add a case to
+   `Screens/AppTab.swift` for a new bottom tab. A screen that is not opened by a
+   tab conforms only to `Screen`.
 
    For a pushed or modal destination, keep `struct PickerModalScreen: Screen`
    with `app` and `screen`, then add an action on the parent:
@@ -504,6 +580,7 @@ Worked example: add a Home test that verifies the demo tagline is visible.
    // WDIODemoAutomationUITests/Tests/Home/HomeTests.swift
    import XCTest
    import XCUIAutomation
+   import XCUIKit
 
    @MainActor
    final class HomeTests: DemoUITestCase {
@@ -511,7 +588,7 @@ Worked example: add a Home test that verifies the demo tagline is visible.
            let home = HomeScreen(app: app)
            XCTAssertTrue(home.open(), "Home screen did not appear")
            XCTAssertTrue(
-               home.tagline.waitForExistence(timeout: DemoConfiguration.timeout),
+               home.tagline.waitForExistence(timeout: UITestDefaults.timeout),
                "Home tagline did not appear"
            )
        }
@@ -666,6 +743,42 @@ installed iOS runtime, and runs the full `All` plan. To bump the pin:
 1. trigger the canary and confirm it passes,
 2. update `ci/simulator.json`,
 3. open a PR so the runtime change is reviewed with the test result.
+
+The pin file may also carry the app and device family, so another target does
+not need a script edit:
+
+```json
+{
+  "device": "iPad Pro 11-inch (M5)",
+  "runtime": "iOS 27.2",
+  "device_prefix": "iPad",
+  "bundle_id": "com.example.app",
+  "app_url": "https://example.com/App.zip",
+  "app_sha256": "<sha256>"
+}
+```
+
+CLI flags win over the pin. `prepare-simulator.py` accepts:
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--device-prefix` | `iPhone` | Select only simulator names with this prefix (`iPad` for iPad runs) |
+| `--bundle-id` | `org.wdiodemoapp` | Bundle ID the installed `.app` must report |
+| `--app-url` | pinned WDIO v2.2.0 archive | App archive to download |
+| `--app-sha256` | pinned WDIO SHA-256 | Expected archive checksum |
+
+For example, to prepare an iPad with a different build:
+
+```bash
+python3 scripts/prepare-simulator.py \
+  --device-prefix iPad --bundle-id com.example.app \
+  --app-url https://example.com/App.zip --app-sha256 <sha256> \
+  --app-path build/app
+```
+
+The workflow reads `APP_BUNDLE_ID` from its environment for the install check
+and passes it to `prepare-simulator.py`; change that variable (or the pin) when
+pointing CI at another app.
 
 The report marks a test as flaky when an attempt failed but a later attempt
 passed, so the flake rate reflects real retries rather than prose notes.

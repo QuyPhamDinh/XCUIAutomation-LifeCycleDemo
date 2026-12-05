@@ -1,5 +1,6 @@
 import XCTest
 import XCUIAutomation
+import XCUIKit
 
 @MainActor
 struct LoginScreen: TabScreen {
@@ -17,11 +18,7 @@ struct LoginScreen: TabScreen {
     let app: XCUIApplication
     var tab: AppTab { .login }
 
-    var screen: XCUIElement { element(Identifier.screen) }
-
-    private func element(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
-    }
+    var screen: XCUIElement { anyElement(Identifier.screen) }
 
     @discardableResult
     func login(
@@ -30,11 +27,11 @@ struct LoginScreen: TabScreen {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
-        guard element(Identifier.loginContainer).tapWhenReady(file: file, line: line) else { return false }
+        guard anyElement(Identifier.loginContainer).tapWhenReady(file: file, line: line) else { return false }
         guard enterCredentials(email: email ?? DemoConfiguration.email,
                                password: password ?? DemoConfiguration.password,
                                file: file, line: line) else { return false }
-        return element(Identifier.loginButton).scrollToAndTap(
+        return anyElement(Identifier.loginButton).scrollToAndTap(
             in: screen,
             message: "Submit button was not reachable: \(Identifier.loginButton)",
             file: file,
@@ -50,13 +47,13 @@ struct LoginScreen: TabScreen {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
-        guard element(Identifier.signupContainer).tapWhenReady(file: file, line: line) else { return false }
+        guard anyElement(Identifier.signupContainer).tapWhenReady(file: file, line: line) else { return false }
         guard enterCredentials(email: email, password: password, file: file, line: line) else { return false }
         let repeatPassword = app.secureTextFields[Identifier.repeatPassword]
         if !confirm.isEmpty {
             guard repeatPassword.typeTextVerified(confirm, in: app, file: file, line: line) else { return false }
         }
-        return element(Identifier.signupButton).scrollToAndTap(
+        return anyElement(Identifier.signupButton).scrollToAndTap(
             in: screen,
             message: "Submit button was not reachable: \(Identifier.signupButton)",
             file: file,

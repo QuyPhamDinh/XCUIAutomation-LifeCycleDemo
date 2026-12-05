@@ -52,6 +52,7 @@ env:
   PROJECT: WDIODemoAutomation.xcodeproj
   SCHEME: WDIODemoAutomation
   TEST_BUNDLE: WDIODemoAutomationUITests
+  APP_BUNDLE_ID: org.wdiodemoapp
 
 jobs:
   build:
@@ -93,9 +94,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$USE_LATEST_RUNTIME" = "true" ]; then
-            python3 scripts/prepare-simulator.py --latest --no-boot --metadata build/simulator.json >/dev/null
+            python3 scripts/prepare-simulator.py --latest --no-boot --bundle-id "$APP_BUNDLE_ID" --metadata build/simulator.json >/dev/null
           else
-            python3 scripts/prepare-simulator.py --no-boot --metadata build/simulator.json >/dev/null
+            python3 scripts/prepare-simulator.py --no-boot --bundle-id "$APP_BUNDLE_ID" --metadata build/simulator.json >/dev/null
           fi
           echo "runtime=$(jq -r .runtime_id build/simulator.json)" >> "$GITHUB_OUTPUT"
           echo "Simulator: $(jq -c '{device,runtime}' build/simulator.json)"
@@ -118,6 +119,7 @@ jobs:
             WDIODemoAutomation.xcodeproj \
             LifeCycleDemo \
             WDIODemoAutomationUITests \
+            Packages \
             '*.xctestplan' \
             '**/Package.resolved' | shasum -a 256 | cut -d' ' -f1)
           echo "hashed tracked sources in $(( $(date +%s) - start ))s"
@@ -162,7 +164,7 @@ jobs:
       - name: App cache key
         id: app
         shell: bash
-        run: echo "sha=$(python3 scripts/prepare-simulator.py --app-sha)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(python3 scripts/prepare-simulator.py --app-sha --bundle-id "$APP_BUNDLE_ID")" >> "$GITHUB_OUTPUT"
 
       - name: Restore WDIO app cache
         id: app-cache-restore
@@ -179,7 +181,7 @@ jobs:
           set -euo pipefail
           start=$(date +%s)
           trap 'echo "$start $(date +%s)" > build/test-results/steps/download-app.timing' EXIT
-          python3 scripts/prepare-simulator.py --download-app build/app
+          python3 scripts/prepare-simulator.py --download-app build/app --bundle-id "$APP_BUNDLE_ID"
 
       - name: Save WDIO app cache
         if: steps.app-cache-restore.outputs.cache-hit != 'true'
@@ -283,19 +285,22 @@ jobs:
           set -euo pipefail
           start=$(date +%s)
           if [ "$USE_LATEST_RUNTIME" = "true" ]; then
-            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --app-path build/app --metadata build/simulator.json)
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --app-path build/app --bundle-id "$APP_BUNDLE_ID" --metadata build/simulator.json)
           else
-            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --app-path build/app --metadata build/simulator.json)
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --app-path build/app --bundle-id "$APP_BUNDLE_ID" --metadata build/simulator.json)
           fi
           echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
           echo "prepare_seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
           echo "Typing environment: $(jq -c '.typing | {locale, languages, keyboards, input_assist}' build/simulator.json)"
-          xcrun simctl get_app_container "$SIMULATOR_UDID" org.wdiodemoapp app >/dev/null
+          xcrun simctl get_app_container "$SIMULATOR_UDID" "$APP_BUNDLE_ID" app >/dev/null
 
       - name: Run ${{ matrix.label }}
         shell: bash
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+          # Keep the launched app in sync with the installed bundle. The test
+          # runner reads WDIO_BUNDLE_ID after xcodebuild strips the prefix.
+          TEST_RUNNER_WDIO_BUNDLE_ID: ${{ env.APP_BUNDLE_ID }}
         run: |
           set -euo pipefail
           mkdir -p build/test-results/steps
@@ -368,18 +373,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$USE_LATEST_RUNTIME" = "true" ]; then
-            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --app-path build/app --metadata build/simulator.json)
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --latest --app-path build/app --bundle-id "$APP_BUNDLE_ID" --metadata build/simulator.json)
           else
-            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --app-path build/app --metadata build/simulator.json)
+            SIMULATOR_UDID=$(python3 scripts/prepare-simulator.py --app-path build/app --bundle-id "$APP_BUNDLE_ID" --metadata build/simulator.json)
           fi
           echo "udid=$SIMULATOR_UDID" >> "$GITHUB_OUTPUT"
           echo "Typing environment: $(jq -c '.typing | {locale, languages, keyboards, input_assist}' build/simulator.json)"
-          xcrun simctl get_app_container "$SIMULATOR_UDID" org.wdiodemoapp app >/dev/null
+          xcrun simctl get_app_container "$SIMULATOR_UDID" "$APP_BUNDLE_ID" app >/dev/null
 
       - name: Run tests with parallel workers
         shell: bash
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+          TEST_RUNNER_WDIO_BUNDLE_ID: ${{ env.APP_BUNDLE_ID }}
         run: |
           set -euo pipefail
           mkdir -p build/test-results

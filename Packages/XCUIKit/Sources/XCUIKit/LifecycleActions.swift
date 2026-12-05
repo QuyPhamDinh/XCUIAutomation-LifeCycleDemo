@@ -1,12 +1,28 @@
 import XCTest
 import XCUIAutomation
 
+/// Background, resume, App Switcher, and relaunch actions for the app under
+/// test.
 @MainActor
-struct LifecycleActions {
-    let app: XCUIApplication
+public struct LifecycleActions {
+    public let app: XCUIApplication
+    public let appSwitcherLabel: String
+
+    /// Creates lifecycle actions for `app`.
+    ///
+    /// `appSwitcherLabel` is the accessibility label of the app's card in the
+    /// SpringBoard App Switcher. Hosts normally configure it through
+    /// ``UITestDefaults``; pass it explicitly when a test needs a different app.
+    public init(
+        app: XCUIApplication,
+        appSwitcherLabel: String = UITestDefaults.appSwitcherLabel
+    ) {
+        self.app = app
+        self.appSwitcherLabel = appSwitcherLabel
+    }
 
     @discardableResult
-    func sendToBackground(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    public func sendToBackground(file: StaticString = #filePath, line: UInt = #line) -> Bool {
         XCUIDevice.shared.press(.home)
         guard Wait.until({
             app.state == .runningBackground || app.state == .runningBackgroundSuspended
@@ -22,7 +38,7 @@ struct LifecycleActions {
     }
 
     @discardableResult
-    func resume(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    public func resume(file: StaticString = #filePath, line: UInt = #line) -> Bool {
         app.activate()
         guard Wait.until({ app.state == .runningForeground }) else {
             XCTFail(
@@ -35,7 +51,7 @@ struct LifecycleActions {
         return true
     }
 
-    func openAppSwitcher() {
+    public func openAppSwitcher() {
         // A short, slow swipe from the bottom opens the iOS App Switcher.
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
@@ -43,19 +59,22 @@ struct LifecycleActions {
     }
 
     @discardableResult
-    func resumeFromAppSwitcher(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    public func resumeFromAppSwitcher(
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> Bool {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let card = springboard.otherElements.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", DemoConfiguration.appSwitcherLabel)
+            NSPredicate(format: "label CONTAINS[c] %@", appSwitcherLabel)
         ).firstMatch
         return card.tapWhenReady(
-            message: "App card matching \(DemoConfiguration.appSwitcherLabel) did not appear in the App Switcher",
+            message: "App card matching \(appSwitcherLabel) did not appear in the App Switcher",
             file: file,
             line: line
         )
     }
 
-    func terminateAndRelaunch() {
+    public func terminateAndRelaunch() {
         app.terminate()
         app.launch()
     }

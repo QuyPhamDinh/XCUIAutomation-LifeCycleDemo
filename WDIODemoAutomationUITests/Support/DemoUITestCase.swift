@@ -1,5 +1,6 @@
 import XCTest
 import XCUIAutomation
+import XCUIKit
 
 @MainActor
 class DemoUITestCase: XCTestCase {
@@ -7,16 +8,17 @@ class DemoUITestCase: XCTestCase {
     private(set) var testSessionID = TestData.uniqueID()
 
     var bundleIdentifier: String { DemoConfiguration.bundleIdentifier }
-    var readyElement: XCUIElement { TabBar(app: app).element(for: .home) }
+    var readyElement: XCUIElement { TabBar<AppTab>(app: app).element(for: .home) }
     var readinessFailureMessage: String { "The app did not become ready after launch." }
 
     override func setUpWithError() throws {
+        DemoConfiguration.install()
         continueAfterFailure = false
         testSessionID = TestData.uniqueID()
         app = XCUIApplication(bundleIdentifier: bundleIdentifier)
         configureForTest(app)
         app.launch()
-        XCTAssertTrue(readyElement.waitForExistence(timeout: DemoConfiguration.timeout),
+        XCTAssertTrue(readyElement.waitForExistence(timeout: UITestDefaults.timeout),
                       readinessFailureMessage)
     }
 
